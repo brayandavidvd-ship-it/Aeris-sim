@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Aeris Sim</string>
+    <string name="cd_joystick">Control virtual de cabeceo y alabeo</string>
+    <string name="cd_throttle">Palanca de gases</string>
+    <string name="cd_minimap">Minimapa de navegación</string>
+    <string name="cd_camera">Cambiar cámara</string>
+    <string name="cd_pause">Pausar o abrir menú</string>
+    <string name="cd_checklist">Abrir lista de verificación</string>
+    <string name="cd_map">Abrir mapa completo</string>
+    <string name="cd_hud">Alternar HUD de caza</string>
+    <string name="cd_flaps">Ajustar flaps</string>
+    <string name="cd_gear">Subir o bajar tren de aterrizaje</string>
+    <string name="cd_brakes">Activar frenos</string>
+    <string name="cd_lights">Alternar luces</string>
+    <string name="cd_autopilot">Alternar piloto automático</string>
+    <string name="cd_replay">Abrir repetición</string>
+    <string name="cd_trim_up">Compensador arriba</string>
+    <string name="cd_trim_down">Compensador abajo</string>
+    <string name="cd_atc">Solicitar autorización ATC</string>
+</resources>

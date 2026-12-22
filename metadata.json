@@ -1,0 +1,6 @@
+{
+  "name": "Aeris Sim",
+  "description": "Simulador de vuelo 3D nativo procedural con física aerodinámica a 120 Hz, terreno costero-montañoso, audio sintetizado y ATC en español.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
