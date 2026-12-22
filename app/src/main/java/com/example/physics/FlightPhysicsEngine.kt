@@ -48,6 +48,7 @@ class FlightPhysicsEngine(
     private var apTerrainCheckAccum = 0f
     private var apTerrainClearTimer = 0f
     private var apTempAvoidAltM: Float? = null
+    val cinematicTakeoff = CinematicTakeoffController()
     val cinematicLanding = CinematicLandingController()
 
     // Eventos transitorios leídos por el coordinador (háptica, audio, puntuación)
@@ -82,7 +83,9 @@ class FlightPhysicsEngine(
         apTerrainCheckAccum = 0f
         apTerrainClearTimer = 0f
         apTempAvoidAltM = null
+        cinematicTakeoff.cancel()
         cinematicLanding.cancel()
+        state.cinematicTakeoffActive = false
         state.cinematicLandingActive = false
         state.cinematicLandingCompleted = false
         state.cinematicPhaseLabel = ""
@@ -96,7 +99,8 @@ class FlightPhysicsEngine(
         state.elevator = 0f
         state.rudder = 0f
         state.flaps = 0f
-        state.brakes = 0f
+        state.brakes = if (startAirborne) 0f else 1f
+        state.parkingBrake = !startAirborne
         state.trimPitch = 0f
         state.afterburner = 0f
         state.propAngleRad = 0f
@@ -177,10 +181,30 @@ class FlightPhysicsEngine(
 
         val targetFlaps = input.flapsFraction()
         state.flaps += (targetFlaps - state.flaps) * min(1f, dt * 3.5f)
-        state.brakes = if (input.brakesHeld) 1f else 0f
+        // Desactivación automática del freno de estacionamiento al subir GAS > 10% o en asistentes
+        if (input.throttle > 0.10f && input.parkingBrake) {
+            input.parkingBrake = false
+        }
+        state.parkingBrake = input.parkingBrake
+        state.brakes = if (input.brakesHeld || (state.onGround && state.parkingBrake)) 1f else 0f
         state.trimPitch = input.trimPitch.coerceIn(-1.0f, 1.0f)
 
-        // Fase B cinemática sobre rieles (Hermite 100% confiable hasta 0 km/h)
+        // Cinemática de despegue automático en 3 planos (~11 s)
+        if (cinematicTakeoff.active) {
+            val done = cinematicTakeoff.step(state, dt)
+            if (done) {
+                val af = WorldAirfields.byCode(state.assistTargetAirfieldCode)
+                input.throttle = 0.78f
+                input.flapsStep = 0
+                input.gearTargetDown = !spec.isAmphibious
+                input.parkingBrake = false
+                input.brakesHeld = false
+                assistCompletedMessage = "Despegue completado desde ${af.name}. Cámara Libre activa."
+            }
+            return
+        }
+
+        // Fase B cinemática sobre rieles (Hermite + Fase 4 de estacionamiento diferenciado)
         if (cinematicLanding.active) {
             val done = cinematicLanding.step(state, dt)
             if (cinematicLanding.touchdownHapticPending) {
@@ -192,10 +216,12 @@ class FlightPhysicsEngine(
             if (done) {
                 val af = WorldAirfields.byCode(state.assistTargetAirfieldCode)
                 input.throttle = 0f
-                input.brakesHeld = true
-                input.flapsStep = 2
+                input.brakesHeld = false
+                input.parkingBrake = true
+                input.flapsStep = 0
                 input.gearTargetDown = true
-                assistCompletedMessage = "Aterrizaje completado en ${af.name}."
+                assistCompletedMessage = cinematicLanding.lastToastSummary
+                    ?: "Aterrizaje completado en ${af.name}."
             }
             return
         }
@@ -210,8 +236,10 @@ class FlightPhysicsEngine(
         if (state.assistPhase != AssistPhase.NONE && manualOverride) {
             state.assistPhase = AssistPhase.NONE
             state.autoLandPhase = AutoLandPhase.NONE
+            state.cinematicTakeoffActive = false
             state.cinematicLandingActive = false
             state.cinematicPhaseLabel = ""
+            cinematicTakeoff.cancel()
             cinematicLanding.cancel()
             assistCompletedMessage = "Asistente cancelado: control manual."
         }
@@ -219,6 +247,8 @@ class FlightPhysicsEngine(
         when (state.assistPhase) {
             AssistPhase.AUTO_TAKEOFF -> {
                 state.apAvoidingTerrain = false
+                input.parkingBrake = false
+                state.parkingBrake = false
                 val out = runAutoTakeoff(state, input, dt)
                 cmdPitch = out.first
                 cmdRoll = out.second
@@ -229,13 +259,14 @@ class FlightPhysicsEngine(
                 state.apAvoidingTerrain = false
                 val af = WorldAirfields.byCode(state.assistTargetAirfieldCode)
                 if (!state.onGround && !state.onWater && cinematicLanding.shouldCapture(state, af)) {
-                    cinematicLanding.start(state, af, spec.gearHeightM)
+                    cinematicLanding.start(state, af, spec.gearHeightM, combatClass = spec.type.isCombatCapable)
                     state.cinematicLandingActive = true
                     state.cinematicLandingCompleted = false
                     state.cinematicPhaseLabel = cinematicLanding.phaseLabel
                     state.autoLandPhase = AutoLandPhase.GLIDESLOPE
                     input.flapsStep = 2
                     input.gearTargetDown = true
+                    input.parkingBrake = false
                     return
                 }
                 val out = runAutoLanding(state, input, dt)
@@ -890,11 +921,20 @@ class FlightPhysicsEngine(
             val springAccel = (penetration * spec.gearSpringK - state.velocity.y * spec.gearDampingC) / massKg
             state.velocity.y = max(0f, state.velocity.y + max(0f, springAccel) * dt)
 
-            val onRunway = WorldAirfields.findRunwayUnder(state.position.x, state.position.z) != null
-            val rollingFriction = (if (onRunway) 0.022f else 0.088f) +
-                (if (state.gearCollapsed) 0.32f else 0f)
-            val brakeDecel = state.brakes * spec.maxBrakeDecel * upgrades.brakeMultiplier() + rollingFriction * 9.81f
-            alignHorizontalGroundMotion(state, brakeDecel, dt)
+            if (state.parkingBrake && !overWater) {
+                // Freno de estacionamiento fijo: jamás rueda ni avanza solo en pista
+                state.velocity.set(0f, 0f, 0f)
+                state.angularVelocity.set(0f, 0f, 0f)
+                state.airspeedMs = 0f
+                state.groundSpeedMs = 0f
+                state.brakes = 1f
+            } else {
+                val onRunway = WorldAirfields.findRunwayUnder(state.position.x, state.position.z) != null
+                val rollingFriction = (if (onRunway) 0.022f else 0.088f) +
+                    (if (state.gearCollapsed) 0.32f else 0f)
+                val brakeDecel = state.brakes * spec.maxBrakeDecel * upgrades.brakeMultiplier() + rollingFriction * 9.81f
+                alignHorizontalGroundMotion(state, brakeDecel, dt)
+            }
         } else if (state.position.y > targetBottom + 0.35f) {
             state.onGround = false
             state.onWater = false

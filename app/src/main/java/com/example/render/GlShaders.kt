@@ -819,7 +819,7 @@ void main() {
 }
 """
 
-    // ---------- 10. MUNDO VIVO ULTRA INSTANCIADO (CIUDADES, AUTOS, PANELES, MOLINOS, BARCOS) ----------
+    // ---------- 10. MUNDO VIVO ULTRA INSTANCIADO (CIUDADES, AUTOS, PANELES, MOLINOS, NUCLEARES, BARCOS) ----------
     const val INST_LIT_VERT = """#version 300 es
 precision highp float;
 layout(location = 0) in vec3 aPos;
@@ -830,12 +830,13 @@ uniform mat4 uViewProj;
 uniform vec3 uCamPos;
 uniform float uMaxDist;
 uniform float uTime;
-uniform float uSpinMode; // 0=estático, 1=aspas molino en eje Z, 2=vehículo vaivén Z, 3=barco sobre agua
+uniform float uSpinMode; // 0=estático, 1=aspas molino Z, 2=vehículo Z, 3=barco sobre agua, 4=vapor ascendente
 out vec3 vLocalPos;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out float vTint;
 out float vFade;
+out float vPlumeAlpha;
 void main() {
     float dist = length(aInstPosScale.xz - uCamPos.xz);
     float fade = smoothstep(uMaxDist, uMaxDist * 0.85, dist);
@@ -843,13 +844,27 @@ void main() {
     float sy = s * max(0.25, aInstRotTint.z);
     vec3 p = aPos;
     vec3 n = aNormal;
+    vPlumeAlpha = 1.0;
 
     if (uSpinMode > 0.5 && uSpinMode < 1.5) {
         // Rotación de aspas de aerogenerador 100% en GPU
-        float ang = uTime * (1.2 + aInstRotTint.y * 0.5) + aInstRotTint.w * 6.283;
+        float ang = uTime * (1.1 + aInstRotTint.y * 0.45) + aInstRotTint.w * 6.283;
         float ca = cos(ang); float sa = sin(ang);
         p = vec3(p.x * ca - p.y * sa, p.x * sa + p.y * ca, p.z);
         n = vec3(n.x * ca - n.y * sa, n.x * sa + n.y * ca, n.z);
+    } else if (uSpinMode > 3.5) {
+        // Vapor ascendente continuo de torres nucleares (0% CPU)
+        float cycle = fract(uTime * 0.085 + aInstRotTint.w);
+        float spread = 0.85 + cycle * 2.15;
+        p = vec3(p.x * spread + sin(uTime * 0.4 + cycle * 4.0) * 14.0 * cycle, p.y * (0.7 + cycle * 1.4), p.z * spread);
+        vPlumeAlpha = (1.0 - cycle) * smoothstep(0.0, 0.14, cycle) * 0.42;
+        vLocalPos = aPos;
+        vWorldPos = aInstPosScale.xyz + p + vec3(cycle * 38.0, cycle * 155.0, cycle * 18.0);
+        vNormal = normalize(n);
+        vTint = aInstRotTint.w;
+        vFade = fade;
+        gl_Position = uViewProj * vec4(vWorldPos, 1.0);
+        return;
     }
 
     float yaw = aInstRotTint.x;
@@ -859,16 +874,14 @@ void main() {
 
     vec3 wp = aInstPosScale.xyz + rp;
     if (uSpinMode > 1.5 && uSpinMode < 2.5) {
-        // Desplazamiento cíclico de autos a lo largo de su rumbo
-        float travel = sin(uTime * aInstRotTint.y + aInstRotTint.w * 6.283) * 180.0;
+        float travel = sin(uTime * aInstRotTint.y + aInstRotTint.w * 6.283) * 95.0;
         wp.x += siny * travel;
         wp.z += cy * travel;
-    } else if (uSpinMode > 2.5) {
-        // Barcos navegando suavemente con cabeceo de ola
-        float drift = sin(uTime * 0.06 * max(0.4, aInstRotTint.y) + aInstRotTint.w * 6.283) * 260.0;
+    } else if (uSpinMode > 2.5 && uSpinMode < 3.5) {
+        float drift = sin(uTime * 0.045 * max(0.4, aInstRotTint.y) + aInstRotTint.w * 6.283) * 280.0;
         wp.x += siny * drift;
         wp.z += cy * drift;
-        wp.y += sin(uTime * 1.4 + aInstRotTint.w * 12.0) * 0.25;
+        wp.y += sin(uTime * 1.2 + aInstRotTint.w * 12.0) * 0.35;
     }
 
     vLocalPos = aPos;
@@ -887,17 +900,28 @@ in vec3 vWorldPos;
 in vec3 vNormal;
 in float vTint;
 in float vFade;
+in float vPlumeAlpha;
 uniform vec4 uBaseColor;
 uniform vec4 uAltColor;
-uniform float uKind; // 0=edificio c/ventanas noche, 1=auto, 2=solar reflectante, 3=molino, 4=muelle/barco, 5=estela barco
+uniform float uKind; // 0=edificio c/ventanas, 1=auto, 2=solar, 3=torre/concreto, 4=barco/puerto, 5=estela, 6=vapor, 7=carretera
 uniform vec3 uSunDir;
 uniform vec3 uCamPos;
 uniform vec3 uFogColor;
 uniform float uFogDensity;
 uniform float uDayFactor;
+uniform float uTime;
 out vec4 fragColor;
 void main() {
     if (vFade < 0.04) discard;
+    if (uKind > 5.5 && uKind < 6.5) {
+        fragColor = vec4(0.92, 0.94, 0.97, vPlumeAlpha * vFade);
+        return;
+    }
+    if (uKind > 4.5 && uKind < 5.5) {
+        fragColor = vec4(0.86, 0.93, 0.98, 0.42 * vFade);
+        return;
+    }
+
     vec3 n = normalize(vNormal);
     vec3 l = normalize(uSunDir);
     vec3 v = normalize(uCamPos - vWorldPos);
@@ -909,25 +933,28 @@ void main() {
     vec3 emissive = vec3(0.0);
 
     if (uKind < 0.5) {
-        // Ventanas iluminadas en noche en fachadas verticales de ciudades Ultra
         float isWall = step(abs(n.y), 0.5);
-        float wx = step(0.32, fract(vLocalPos.x * 1.8));
-        float wy = step(0.36, fract(vLocalPos.y * 0.55));
-        float winHash = fract(sin(dot(floor(vec2(vLocalPos.x * 1.8, vLocalPos.y * 0.55)) + vTint * 19.0, vec2(12.9898, 78.233))) * 43758.5453);
+        float wx = step(0.30, fract(vLocalPos.x * 0.24));
+        float wy = step(0.36, fract(vLocalPos.y * 0.14));
+        float winHash = fract(sin(dot(floor(vec2(vLocalPos.x * 0.24, vLocalPos.y * 0.14)) + vTint * 19.0, vec2(12.9898, 78.233))) * 43758.5453);
         float lit = isWall * wx * wy * step(0.45, winHash) * (1.0 - smoothstep(0.15, 0.55, uDayFactor));
-        emissive = vec3(1.0, 0.80, 0.48) * lit * 1.25;
-        float glassDark = isWall * wx * wy * 0.35;
+        emissive = vec3(1.0, 0.80, 0.48) * lit * 1.15;
+        float glassDark = isWall * wx * wy * 0.36;
         base *= (1.0 - glassDark);
+        // Baliza aérea roja parpadeante en azotea de rascacielos altos
+        if (vLocalPos.y > 140.0) {
+            float blink = step(0.55, sin(uTime * 3.0 + vTint * 12.0));
+            emissive += vec3(1.1, 0.18, 0.12) * blink;
+        }
     } else if (uKind > 1.5 && uKind < 2.5) {
-        // Granjas solares reflectantes
-        vec2 grid = abs(fract(vLocalPos.xz * 1.6) - 0.5);
-        float frame = step(0.44, max(grid.x, grid.y));
-        base = mix(vec3(0.06, 0.14, 0.28), vec3(0.55, 0.58, 0.62), frame);
-        emissive += vec3(0.32, 0.42, 0.56) * pow(ndh, 32.0) * uDayFactor * 0.85;
-    } else if (uKind > 4.5) {
-        // Estela translúcida de barco
-        fragColor = vec4(0.86, 0.93, 0.98, 0.42 * vFade);
-        return;
+        vec2 grid = abs(fract(vLocalPos.xz * 0.45) - 0.5);
+        float frame = step(0.45, max(grid.x, grid.y));
+        base = mix(vec3(0.05, 0.13, 0.27), vec3(0.52, 0.56, 0.62), frame);
+        emissive += vec3(0.30, 0.42, 0.58) * pow(ndh, 32.0) * uDayFactor * 0.85;
+    } else if (uKind > 6.5) {
+        // Carretera gris asfalto con línea central sutil
+        float centerLine = step(abs(vLocalPos.x), 0.32) * step(0.42, fract(vLocalPos.z * 0.08));
+        base = mix(vec3(0.17, 0.18, 0.20), vec3(0.84, 0.80, 0.62), centerLine * 0.85);
     }
 
     vec3 amb = mix(vec3(0.06, 0.09, 0.14), vec3(0.36, 0.46, 0.58), uDayFactor);

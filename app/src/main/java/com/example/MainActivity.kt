@@ -22,13 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -64,18 +60,18 @@ import com.example.ui.components.MinimapCorner
 import com.example.ui.components.rememberMenuBackdropState
 import com.example.ui.screens.ActiveModeBanner
 import com.example.ui.screens.CrashDialog
+import com.example.ui.screens.DiscreteLandingToast
 import com.example.ui.screens.LandingDestinationSheet
 import com.example.ui.screens.LandingReportDialog
 import com.example.ui.screens.MainMenuOverlay
+import com.example.ui.screens.PauseDialog
 import com.example.ui.screens.ReplayControlBar
 import com.example.ui.screens.SettingsSheet
 import com.example.ui.screens.UpgradesSheet
 import com.example.ui.theme.AerisSimTheme
 import com.example.ui.theme.AvionicsBlue
-import com.example.ui.theme.CockpitSurface
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.world.WorldAirfields
 import kotlinx.coroutines.delay
 
 /**
@@ -104,6 +100,8 @@ class MainActivity : ComponentActivity() {
                 val timeScaleNotice by viewModel.timeScaleNotice.collectAsStateWithLifecycle()
                 val showLandingPicker by viewModel.showLandingPicker.collectAsStateWithLifecycle()
                 val cameraMode by viewModel.cameraMode.collectAsStateWithLifecycle()
+                val showPauseDialog by viewModel.showPauseDialog.collectAsStateWithLifecycle()
+                val landingToast by viewModel.landingToast.collectAsStateWithLifecycle()
                 val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
                 val showUpgrades by viewModel.showUpgrades.collectAsStateWithLifecycle()
                 val showMap by viewModel.showMap.collectAsStateWithLifecycle()
@@ -157,11 +155,12 @@ class MainActivity : ComponentActivity() {
 
                 // Gestión limpia del botón atrás en overlays, zoom de cabina, sub-pasos del menú y vuelo
                 BackHandler(
-                    enabled = showSettings || showUpgrades || showMap || showChecklist ||
+                    enabled = showPauseDialog || showSettings || showUpgrades || showMap || showChecklist ||
                         showLandingPicker || replayActive || !inMenu || menuStep != MenuStep.HOME ||
                         (cameraMode == CameraMode.COCKPIT && cockpitFocus != CockpitFocusZone.PILOT)
                 ) {
                     when {
+                        showPauseDialog -> viewModel.resumeFromPause()
                         showSettings -> viewModel.setShowSettings(false)
                         showUpgrades -> viewModel.setShowUpgrades(false)
                         showLandingPicker -> viewModel.setShowLandingPicker(false)
@@ -173,7 +172,7 @@ class MainActivity : ComponentActivity() {
                             viewModel.renderer.setCockpitFocusZone(CockpitFocusZone.PILOT)
                         }
                         inMenu && menuStep != MenuStep.HOME -> viewModel.navigateMenuBack()
-                        else -> viewModel.toggleMenu()
+                        else -> viewModel.openPauseDialog()
                     }
                 }
 
@@ -198,8 +197,9 @@ class MainActivity : ComponentActivity() {
 
                     // HUD y controles de vuelo cuando no estamos en menú ni repetición
                     if (!inMenu && !replayActive) {
+                        val inAnyCinematic = telemetry.cinematicLandingActive || telemetry.cinematicTakeoffActive
                         val showCockpitPill = cameraMode == CameraMode.COCKPIT &&
-                            !telemetry.cinematicLandingActive &&
+                            !inAnyCinematic &&
                             (cockpitFocus != CockpitFocusZone.PILOT || showCockpitHint)
 
                         val cockpitPillContent: @Composable () -> Unit = {
@@ -257,7 +257,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        if (settings.hudEnabled && !telemetry.cinematicLandingActive) {
+                        if (settings.hudEnabled && !inAnyCinematic) {
                             FighterHudOverlay(
                                 telemetry = telemetry,
                                 useMetricUnits = settings.useMetricUnits,
@@ -265,7 +265,7 @@ class MainActivity : ComponentActivity() {
                                 topCenterSlot = cockpitPillContent
                             )
                         } else if (!settings.hudEnabled && cameraMode == CameraMode.COCKPIT &&
-                            cockpitFocus != CockpitFocusZone.PILOT && !telemetry.cinematicLandingActive
+                            cockpitFocus != CockpitFocusZone.PILOT && !inAnyCinematic
                         ) {
                             Box(
                                 modifier = Modifier
@@ -277,7 +277,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        if (!telemetry.cinematicLandingActive) {
+                        if (!inAnyCinematic) {
                             ActiveModeBanner(
                                 modeState = modeState,
                                 modifier = Modifier.align(Alignment.TopStart)
@@ -306,22 +306,19 @@ class MainActivity : ComponentActivity() {
                             onThrottleChange = viewModel::setThrottle,
                             onCycleFlaps = viewModel::cycleFlaps,
                             onToggleGear = viewModel::toggleGear,
-                            onBrakesChange = viewModel::setBrakes,
+                            onToggleParkingBrake = viewModel::toggleParkingBrake,
                             onToggleLights = viewModel::toggleLights,
                             onToggleAutopilot = viewModel::toggleAutopilot,
                             onAdjustTrim = viewModel::adjustTrim,
                             onResetTrim = viewModel::resetTrim,
-                            onCycleCamera = viewModel::cycleCamera,
+                            onSelectCamera = viewModel::selectCameraMode,
                             onToggleHud = { viewModel.setHudEnabled(!settings.hudEnabled) },
-                            onOpenMap = { viewModel.setShowMap(true) },
-                            onOpenChecklist = { viewModel.setShowChecklist(true) },
-                            onRequestAtc = viewModel::requestAtcVector,
                             onOpenReplay = viewModel::openReplay,
-                            onPauseMenu = viewModel::toggleMenu,
+                            onOpenPauseDialog = viewModel::openPauseDialog,
                             easyFlightMode = settings.easyFlightMode,
                             onAutoTakeoff = viewModel::triggerAutoTakeoff,
                             onAutoLanding = viewModel::triggerAutoLanding,
-                            onSkipCinematicLanding = viewModel::skipCinematicLanding,
+                            onSkipCinematic = viewModel::skipActiveCinematic,
                             onCannonChange = viewModel::setCannonHeld,
                             onFireMissile = viewModel::fireMissile,
                             timeScale = timeScale,
@@ -373,9 +370,18 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Reporte de puntuación de aterrizaje
+                    // Aviso horizontal discreto glass-lite al completar aterrizaje y estacionamiento
+                    if (!inMenu && !replayActive && !telemetry.crashed) {
+                        DiscreteLandingToast(
+                            message = landingToast,
+                            onDismiss = viewModel::dismissLandingToast,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    }
+
+                    // Reporte de puntuación de aterrizaje manual (solo desafío / modo manual)
                     val landingReport = modeState.landingReport
-                    if (landingReport != null && !inMenu && !replayActive && !telemetry.crashed) {
+                    if (landingReport != null && !inMenu && !replayActive && !telemetry.crashed && !telemetry.cinematicLandingCompleted) {
                         LandingReportDialog(
                             report = landingReport,
                             onContinue = viewModel::dismissLandingReport,
@@ -384,52 +390,17 @@ class MainActivity : ComponentActivity() {
                                 viewModel.resetFlight()
                             }
                         )
-                    } else if (telemetry.cinematicLandingCompleted && !inMenu && !replayActive && !telemetry.crashed) {
-                        val destAf = remember(telemetry.assistTargetAirfieldCode) {
-                            WorldAirfields.byCode(telemetry.assistTargetAirfieldCode)
-                        }
-                        AlertDialog(
-                            onDismissRequest = viewModel::dismissCinematicLandingCompleted,
-                            containerColor = CockpitSurface,
-                            titleContentColor = TextPrimary,
-                            textContentColor = TextSecondary,
-                            modifier = Modifier.testTag("cinematic_landing_done_dialog"),
-                            title = {
-                                Text(
-                                    text = "Aterrizaje completado",
-                                    style = MaterialTheme.typography.titleLarge
-                                )
+                    }
+
+                    // Diálogo M3 de pausa (Reanudar / Reiniciar vuelo / Volver al menú principal)
+                    if (showPauseDialog && !inMenu) {
+                        PauseDialog(
+                            onResume = viewModel::resumeFromPause,
+                            onRestart = {
+                                viewModel.resumeFromPause()
+                                viewModel.resetFlight()
                             },
-                            text = {
-                                Text(
-                                    text = "Detenido en el eje central de ${destAf.name} (${destAf.code}) a 0 km/h.",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            },
-                            confirmButton = {
-                                Button(
-                                    onClick = viewModel::dismissCinematicLandingCompleted,
-                                    colors = ButtonDefaults.buttonColors(containerColor = AvionicsBlue),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("cinematic_done_continue_button")
-                                ) {
-                                    Text("Continuar")
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(
-                                    onClick = {
-                                        viewModel.dismissCinematicLandingCompleted()
-                                        viewModel.resetFlight()
-                                    },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("cinematic_done_new_flight_button")
-                                ) {
-                                    Text("Nuevo vuelo", color = TextSecondary)
-                                }
-                            }
+                            onMainMenu = viewModel::returnToMainMenu
                         )
                     }
 

@@ -5,10 +5,12 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,13 +37,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +72,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -92,11 +95,12 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Superposición de controles HUD glass-lite sin blur en vuelo:
- * - Parte inferior central 100% despejada para los instrumentos de la cabina 3D (E3 fix).
- * - Bandejas compactas en esquinas inferiores (izquierda junto a GAS, derecha junto al joystick).
- * - Barra lateral colapsable para TRIM / LUZ / HUD.
- * - Conserva todos los testTag, >= 48.dp y bloqueo visual 2x/3x.
+ * Superposición de controles HUD glass-lite (MD3 mate, sin blur en vuelo):
+ * - Barra superior limpia: izquierda píldora de estado (weight fill=false); derecha solo [Cámara], [Replay], [Pausa].
+ * - Menú desplegable M3 de cámara: Libre (default), Cabina 3D, Persecución, Cinemática y Torre (oculta >5 km).
+ * - Columna izquierda sobre GAS: [Controles], [PA], [1x] (8.dp).
+ * - Cápsula inteligente inferior centrada "¿Activar despegue automático?" + [DESPEGAR] (oculta >= 10 m AGL).
+ * - Freno de estacionamiento (FRENO) tipo toggle.
  */
 @Composable
 fun FlightControlsOverlay(
@@ -110,18 +114,15 @@ fun FlightControlsOverlay(
     onThrottleChange: (Float) -> Unit,
     onCycleFlaps: () -> Unit,
     onToggleGear: () -> Unit,
-    onBrakesChange: (Boolean) -> Unit,
+    onToggleParkingBrake: () -> Unit,
     onToggleLights: () -> Unit,
     onToggleAutopilot: () -> Unit,
     onAdjustTrim: (Float) -> Unit,
     onResetTrim: () -> Unit,
-    onCycleCamera: () -> Unit,
+    onSelectCamera: (CameraMode) -> Unit,
     onToggleHud: () -> Unit,
-    onOpenMap: () -> Unit,
-    onOpenChecklist: () -> Unit,
-    onRequestAtc: () -> Unit,
     onOpenReplay: () -> Unit,
-    onPauseMenu: () -> Unit,
+    onOpenPauseDialog: () -> Unit,
     easyFlightMode: Boolean = true,
     onAutoTakeoff: () -> Unit = {},
     onAutoLanding: () -> Unit = {},
@@ -130,11 +131,12 @@ fun FlightControlsOverlay(
     timeScale: Int = 1,
     timeScaleNotice: String? = null,
     onCycleTimeScale: () -> Unit = {},
-    onSkipCinematicLanding: () -> Unit = {},
+    onSkipCinematic: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val controlsLocked = timeScale > 1
     var controlsExpanded by remember { mutableStateOf(false) }
+    var cameraMenuExpanded by remember { mutableStateOf(false) }
     val headerShadow = remember {
         Shadow(
             color = Color.Black.copy(alpha = 0.7f),
@@ -143,8 +145,9 @@ fun FlightControlsOverlay(
         )
     }
 
-    // Modo cinemático de aterrizaje: ocultar controles y dejar únicamente chip de fase y Saltar
-    if (telemetry.cinematicLandingActive) {
+    // Modo cinemático (despegue o aterrizaje): ocultar controles y dejar chip de fase y Saltar
+    val inAnyCinematic = telemetry.cinematicLandingActive || telemetry.cinematicTakeoffActive
+    if (inAnyCinematic) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -160,7 +163,9 @@ fun FlightControlsOverlay(
                     .testTag("cinematic_phase_chip")
             ) {
                 Text(
-                    text = telemetry.cinematicPhaseLabel.ifBlank { "Aterrizaje cinemático" },
+                    text = telemetry.cinematicPhaseLabel.ifBlank {
+                        if (telemetry.cinematicTakeoffActive) "Despegue automático" else "Aterrizaje cinemático"
+                    },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = TextPrimary,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
@@ -176,7 +181,7 @@ fun FlightControlsOverlay(
                 horizontalPaddingDp = 22,
                 tag = "cinematic_skip_button",
                 modifier = Modifier.align(Alignment.BottomEnd),
-                onClick = onSkipCinematicLanding
+                onClick = onSkipCinematic
             )
         }
         return
@@ -188,7 +193,7 @@ fun FlightControlsOverlay(
             .safeDrawingPadding()
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        // ─── BARRA SUPERIOR TRANSLÚCIDA (sin blur) ────────────────────────────
+        // ─── BARRA SUPERIOR LIMPIA (sin compresión ni botón pausa aplastado) ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -198,7 +203,8 @@ fun FlightControlsOverlay(
         ) {
             HudGlassSurface(
                 shape = RoundedCornerShape(50),
-                tintAlpha = 0.55f
+                tintAlpha = 0.55f,
+                modifier = Modifier.weight(1f, fill = false)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -211,132 +217,106 @@ fun FlightControlsOverlay(
                             fontWeight = FontWeight.SemiBold,
                             shadow = headerShadow
                         ),
-                        color = TextPrimary
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Text("$clockText · $weatherLabel", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Text(
+                        "$clockText · $weatherLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         "COMB ${(telemetry.fuelRatio * 100).roundToInt()}%",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (telemetry.fuelRatio < 0.2f) WarningAmber else AvionicsGreen
+                        color = if (telemetry.fuelRatio < 0.2f) WarningAmber else AvionicsGreen,
+                        maxLines = 1
                     )
-                    Text("${telemetry.fps} FPS", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Text(
+                        "${telemetry.fps} FPS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1
+                    )
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val apLabelTop = when {
-                    telemetry.autopilotEnabled && telemetry.autopilotAltHold -> "PA ALT"
-                    telemetry.autopilotEnabled -> "PA HDG"
-                    else -> "PA"
-                }
-                val onSurfaceTop = telemetry.onGround || telemetry.onWater
-                val isAssistingTop = if (onSurfaceTop) {
-                    telemetry.assistPhase == AssistPhase.AUTO_TAKEOFF
-                } else {
-                    telemetry.assistPhase == AssistPhase.AUTO_LANDING
-                }
+            Spacer(modifier = Modifier.width(8.dp))
 
-                // PA siempre visible
-                HudGlassActionPill(
-                    label = apLabelTop,
-                    active = telemetry.autopilotEnabled,
-                    activeTint = AvionicsBlueContainer,
-                    activeContent = TextPrimary,
-                    borderColor = if (telemetry.autopilotEnabled) AvionicsBlue.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.16f),
-                    minHeightDp = 48,
-                    horizontalPaddingDp = 12,
-                    tag = "autopilot_button",
-                    onClick = onToggleAutopilot
-                )
-
-                // ATERRIZAR / DESPEGAR siempre visible en modo Fácil (fuera de Combate)
-                if (easyFlightMode && !telemetry.combatActive) {
-                    HudGlassActionPill(
-                        label = if (onSurfaceTop) {
-                            if (isAssistingTop) "CANCELAR" else "DESPEGAR"
-                        } else {
-                            if (isAssistingTop) "CANCELAR" else "ATERRIZAR"
-                        },
-                        active = isAssistingTop,
-                        activeTint = Color(0xFF1F3E31),
-                        activeContent = AvionicsGreen,
-                        borderColor = if (isAssistingTop) AvionicsGreen.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f),
-                        minHeightDp = 48,
-                        horizontalPaddingDp = 12,
-                        tag = if (onSurfaceTop) "auto_takeoff_button" else "auto_land_button",
-                        onClick = if (onSurfaceTop) onAutoTakeoff else onAutoLanding
-                    )
-                }
-
-                // Botón desplegable Controles (agrupa FLAP, TREN, FRENO, TRIM, LUZ, HUD)
-                HudGlassSurface(
-                    shape = RoundedCornerShape(50),
-                    tintAlpha = if (controlsExpanded) 0.62f else 0.50f,
-                    borderColor = if (controlsExpanded) AvionicsBlue.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(50))
-                        .clickable { controlsExpanded = !controlsExpanded }
-                        .testTag("controls_toggle_button")
+            // Solo 3 botones fijos >= 48.dp (cero compresión)
+            HudGlassSurface(
+                shape = RoundedCornerShape(50),
+                tintAlpha = 0.55f
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.Tune,
-                            contentDescription = "Controles de vuelo",
-                            tint = if (controlsExpanded) AvionicsBlue else TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Controles",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (controlsExpanded) AvionicsBlue else TextPrimary
-                        )
+                    Box {
+                        IconButton(
+                            onClick = { cameraMenuExpanded = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("camera_button")
+                        ) {
+                            Icon(
+                                Icons.Outlined.Videocam,
+                                contentDescription = stringResource(R.string.cd_camera),
+                                tint = if (cameraMenuExpanded) AvionicsBlue else TextPrimary
+                            )
+                        }
+                        val towerAvailable = telemetry.nearestAirfieldDistKm <= 5.0f
+                        DropdownMenu(
+                            expanded = cameraMenuExpanded,
+                            onDismissRequest = { cameraMenuExpanded = false },
+                            modifier = Modifier
+                                .background(CockpitSurface)
+                                .border(0.75.dp, CockpitBorder, RoundedCornerShape(12.dp))
+                                .testTag("camera_dropdown_menu")
+                        ) {
+                            val options = CameraMode.entries.filter {
+                                it != CameraMode.TOWER || towerAvailable
+                            }
+                            options.forEach { mode ->
+                                val selected = mode == cameraMode
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = mode.displayName,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                            ),
+                                            color = if (selected) AvionicsBlue else TextPrimary
+                                        )
+                                    },
+                                    onClick = {
+                                        cameraMenuExpanded = false
+                                        onSelectCamera(mode)
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("camera_option_${mode.name.lowercase()}")
+                                )
+                            }
+                        }
                     }
-                }
-
-                // Pastilla 1x / 2x / 3x
-                HudGlassActionPill(
-                    label = "${timeScale}x",
-                    active = controlsLocked,
-                    activeTint = Color(0xFF4F3B20),
-                    activeContent = WarningAmber,
-                    borderColor = if (controlsLocked) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
-                    minHeightDp = 48,
-                    horizontalPaddingDp = 12,
-                    tag = "time_scale_button",
-                    onClick = onCycleTimeScale
-                )
-
-                HudGlassSurface(
-                    shape = RoundedCornerShape(50),
-                    tintAlpha = 0.55f
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    IconButton(
+                        onClick = onOpenReplay,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("replay_button")
                     ) {
-                        IconButton(onClick = onCycleCamera, modifier = Modifier.testTag("camera_button")) {
-                            Icon(Icons.Outlined.Videocam, contentDescription = stringResource(R.string.cd_camera), tint = TextPrimary)
-                        }
-                        IconButton(onClick = onOpenMap, modifier = Modifier.testTag("map_button")) {
-                            Icon(Icons.Outlined.Map, contentDescription = stringResource(R.string.cd_map), tint = TextPrimary)
-                        }
-                        IconButton(onClick = onOpenChecklist, modifier = Modifier.testTag("checklist_button")) {
-                            Icon(Icons.Outlined.Checklist, contentDescription = stringResource(R.string.cd_checklist), tint = TextPrimary)
-                        }
-                        IconButton(onClick = onRequestAtc, modifier = Modifier.testTag("atc_button")) {
-                            Icon(Icons.Outlined.Radio, contentDescription = stringResource(R.string.cd_atc), tint = AvionicsGreen)
-                        }
-                        IconButton(onClick = onOpenReplay, modifier = Modifier.testTag("replay_button")) {
-                            Icon(Icons.Outlined.PlayCircle, contentDescription = stringResource(R.string.cd_replay), tint = TextPrimary)
-                        }
-                        IconButton(onClick = onPauseMenu, modifier = Modifier.testTag("pause_button")) {
-                            Icon(Icons.Outlined.Pause, contentDescription = stringResource(R.string.cd_pause), tint = TextPrimary)
-                        }
+                        Icon(Icons.Outlined.PlayCircle, contentDescription = stringResource(R.string.cd_replay), tint = TextPrimary)
+                    }
+                    IconButton(
+                        onClick = onOpenPauseDialog,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("pause_button")
+                    ) {
+                        Icon(Icons.Outlined.Pause, contentDescription = stringResource(R.string.cd_pause), tint = TextPrimary)
                     }
                 }
             }
@@ -367,7 +347,12 @@ fun FlightControlsOverlay(
             }
         }
 
-        // ─── BARRA COMPACTA SUPERIOR-DERECHA DESPLEGABLE (spring) ────────────
+        // ─── COLUMNA IZQUIERDA SOBRE GAS: [Controles], [PA], [1x] ────────────
+        val apLabel = when {
+            telemetry.autopilotEnabled && telemetry.autopilotAltHold -> "PA ALT"
+            telemetry.autopilotEnabled -> "PA HDG"
+            else -> "PA"
+        }
         val trimPct = (telemetry.trimPitch * 100f).roundToInt()
         val trimLabel = when {
             trimPct > 0 -> "TRIM +$trimPct%"
@@ -375,167 +360,299 @@ fun FlightControlsOverlay(
             else -> "TRIM 0%"
         }
         val trimActive = abs(trimPct) >= 2
+        val onSurface = telemetry.onGround || telemetry.onWater
+        val isLandingAssist = telemetry.assistPhase == AssistPhase.AUTO_LANDING
 
-        AnimatedVisibility(
-            visible = controlsExpanded,
-            enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
-            exit = fadeOut(tween(120)) + shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
+        Column(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 56.dp, end = 176.dp)
+                .align(Alignment.BottomStart)
+                .padding(bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.Start
         ) {
-            HudGlassSurface(
-                shape = RoundedCornerShape(20.dp),
-                tintAlpha = 0.62f,
-                borderColor = AvionicsBlue.copy(alpha = 0.35f)
+            // Fila Controles + bandeja desplegable horizontal mate
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = Alignment.End
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.Start
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        HudGlassActionPill(
-                            label = "FLAP ${(telemetry.flaps * 100).roundToInt()}%",
-                            active = telemetry.flaps > 0.1f,
-                            enabled = !controlsLocked,
-                            activeTint = AvionicsBlueContainer,
-                            activeContent = TextPrimary,
-                            borderColor = if (telemetry.flaps > 0.1f) AvionicsBlue.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
-                            minHeightDp = 48,
-                            horizontalPaddingDp = 12,
-                            tag = "flaps_button",
-                            onClick = onCycleFlaps
-                        )
-                        HudGlassActionPill(
-                            label = if (telemetry.gearDown) "TREN ▼" else "TREN ▲",
-                            active = telemetry.gearDown,
-                            enabled = !controlsLocked,
-                            activeTint = Color(0xFF1F3E31),
-                            activeContent = AvionicsGreen,
-                            borderColor = if (telemetry.gearDown) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
-                            minHeightDp = 48,
-                            horizontalPaddingDp = 12,
-                            tag = "gear_button",
-                            onClick = onToggleGear
-                        )
-                        HoldActionPill(
-                            label = "FRENO",
-                            active = telemetry.brakes,
-                            minHeightDp = 48,
-                            enabled = !controlsLocked,
-                            tag = "brakes_button",
-                            onPressChange = onBrakesChange
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    HudGlassSurface(
+                        shape = RoundedCornerShape(50),
+                        tintAlpha = if (controlsExpanded) 0.62f else 0.50f,
+                        borderColor = if (controlsExpanded) AvionicsBlue.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { controlsExpanded = !controlsExpanded }
+                            .testTag("controls_toggle_button")
                     ) {
-                        RepeatHoldButton(
-                            label = "TR-",
-                            enabled = !controlsLocked,
-                            tag = "trim_down_button",
-                            onStep = { onAdjustTrim(-0.05f) }
-                        )
-                        HudGlassSurface(
-                            shape = RoundedCornerShape(50),
-                            tintAlpha = if (trimActive) 0.65f else 0.36f,
-                            tintColor = if (trimActive) AvionicsBlueContainer else CockpitDeep,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .alpha(if (controlsLocked) 0.45f else 1f)
-                                .testTag("trim_chip")
-                                .pointerInput(controlsLocked) {
-                                    if (!controlsLocked) {
-                                        detectTapGestures(onDoubleTap = { onResetTrim() })
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.Tune,
+                                contentDescription = "Controles de vuelo",
+                                tint = if (controlsExpanded) AvionicsBlue else TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Controles",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (controlsExpanded) AvionicsBlue else TextPrimary
+                            )
+                        }
+                    }
+
+                    HudGlassActionPill(
+                        label = apLabel,
+                        active = telemetry.autopilotEnabled,
+                        activeTint = AvionicsBlueContainer,
+                        activeContent = TextPrimary,
+                        borderColor = if (telemetry.autopilotEnabled) AvionicsBlue.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.16f),
+                        minHeightDp = 48,
+                        horizontalPaddingDp = 14,
+                        tag = "autopilot_button",
+                        onClick = onToggleAutopilot
+                    )
+
+                    HudGlassActionPill(
+                        label = "${timeScale}x",
+                        active = controlsLocked,
+                        activeTint = Color(0xFF4F3B20),
+                        activeContent = WarningAmber,
+                        borderColor = if (controlsLocked) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
+                        minHeightDp = 48,
+                        horizontalPaddingDp = 14,
+                        tag = "time_scale_button",
+                        onClick = onCycleTimeScale
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = controlsExpanded,
+                    enter = fadeIn(tween(150)) + expandHorizontally(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
+                    exit = fadeOut(tween(110)) + shrinkHorizontally(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+                ) {
+                    HudGlassSurface(
+                        shape = RoundedCornerShape(20.dp),
+                        tintAlpha = 0.62f,
+                        borderColor = AvionicsBlue.copy(alpha = 0.35f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.Start
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                HudGlassActionPill(
+                                    label = "FLAP ${(telemetry.flaps * 100).roundToInt()}%",
+                                    active = telemetry.flaps > 0.1f,
+                                    enabled = !controlsLocked,
+                                    activeTint = AvionicsBlueContainer,
+                                    activeContent = TextPrimary,
+                                    borderColor = if (telemetry.flaps > 0.1f) AvionicsBlue.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 48,
+                                    horizontalPaddingDp = 12,
+                                    tag = "flaps_button",
+                                    onClick = onCycleFlaps
+                                )
+                                HudGlassActionPill(
+                                    label = if (telemetry.gearDown) "TREN ▼" else "TREN ▲",
+                                    active = telemetry.gearDown,
+                                    enabled = !controlsLocked,
+                                    activeTint = Color(0xFF1F3E31),
+                                    activeContent = AvionicsGreen,
+                                    borderColor = if (telemetry.gearDown) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 48,
+                                    horizontalPaddingDp = 12,
+                                    tag = "gear_button",
+                                    onClick = onToggleGear
+                                )
+                                // FRENO de estacionamiento como toggle
+                                HudGlassActionPill(
+                                    label = if (telemetry.parkingBrake) "FRENO ON" else "FRENO",
+                                    active = telemetry.parkingBrake,
+                                    enabled = !controlsLocked,
+                                    activeTint = Color(0xFF4F3B20),
+                                    activeContent = WarningAmber,
+                                    borderColor = if (telemetry.parkingBrake) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 48,
+                                    horizontalPaddingDp = 12,
+                                    tag = "brakes_button",
+                                    onClick = onToggleParkingBrake
+                                )
+                                if (easyFlightMode && !telemetry.combatActive && !onSurface) {
+                                    HudGlassActionPill(
+                                        label = if (isLandingAssist) "CANCELAR" else "ATERRIZAR",
+                                        active = isLandingAssist,
+                                        activeTint = Color(0xFF1F3E31),
+                                        activeContent = AvionicsGreen,
+                                        borderColor = if (isLandingAssist) AvionicsGreen.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f),
+                                        minHeightDp = 48,
+                                        horizontalPaddingDp = 12,
+                                        tag = "auto_land_button",
+                                        onClick = onAutoLanding
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                RepeatHoldButton(
+                                    label = "TR-",
+                                    enabled = !controlsLocked,
+                                    tag = "trim_down_button",
+                                    onStep = { onAdjustTrim(-0.05f) }
+                                )
+                                HudGlassSurface(
+                                    shape = RoundedCornerShape(50),
+                                    tintAlpha = if (trimActive) 0.65f else 0.36f,
+                                    tintColor = if (trimActive) AvionicsBlueContainer else CockpitDeep,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .alpha(if (controlsLocked) 0.45f else 1f)
+                                        .testTag("trim_chip")
+                                        .pointerInput(controlsLocked) {
+                                            if (!controlsLocked) {
+                                                detectTapGestures(onDoubleTap = { onResetTrim() })
+                                            }
+                                        }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = trimLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (trimActive) TextPrimary else TextSecondary
+                                        )
                                     }
                                 }
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp)
-                            ) {
-                                Text(
-                                    text = trimLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (trimActive) TextPrimary else TextSecondary
+                                RepeatHoldButton(
+                                    label = "TR+",
+                                    enabled = !controlsLocked,
+                                    tag = "trim_up_button",
+                                    onStep = { onAdjustTrim(0.05f) }
+                                )
+                                VerticalDivider(
+                                    modifier = Modifier
+                                        .height(22.dp)
+                                        .padding(horizontal = 2.dp),
+                                    color = Color.White.copy(alpha = 0.16f)
+                                )
+                                HudGlassActionPill(
+                                    label = "LUZ",
+                                    active = telemetry.lightsOn,
+                                    activeTint = Color(0xFF1E3E30),
+                                    activeContent = AvionicsGreen,
+                                    borderColor = if (telemetry.lightsOn) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 48,
+                                    horizontalPaddingDp = 12,
+                                    tag = "lights_button",
+                                    onClick = onToggleLights
+                                )
+                                HudGlassActionPill(
+                                    label = "HUD",
+                                    active = hudEnabled,
+                                    activeTint = AvionicsBlueContainer,
+                                    activeContent = TextPrimary,
+                                    borderColor = if (hudEnabled) AvionicsBlue.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 48,
+                                    horizontalPaddingDp = 12,
+                                    tag = "hud_toggle_button",
+                                    onClick = onToggleHud
                                 )
                             }
                         }
-                        RepeatHoldButton(
-                            label = "TR+",
-                            enabled = !controlsLocked,
-                            tag = "trim_up_button",
-                            onStep = { onAdjustTrim(0.05f) }
-                        )
-                        VerticalDivider(
-                            modifier = Modifier
-                                .height(22.dp)
-                                .padding(horizontal = 2.dp),
-                            color = Color.White.copy(alpha = 0.16f)
-                        )
-                        HudGlassActionPill(
-                            label = "LUZ",
-                            active = telemetry.lightsOn,
-                            activeTint = Color(0xFF1E3E30),
-                            activeContent = AvionicsGreen,
-                            borderColor = if (telemetry.lightsOn) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
-                            minHeightDp = 48,
-                            horizontalPaddingDp = 12,
-                            tag = "lights_button",
-                            onClick = onToggleLights
-                        )
-                        HudGlassActionPill(
-                            label = "HUD",
-                            active = hudEnabled,
-                            activeTint = AvionicsBlueContainer,
-                            activeContent = TextPrimary,
-                            borderColor = if (hudEnabled) AvionicsBlue.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.14f),
-                            minHeightDp = 48,
-                            horizontalPaddingDp = 12,
-                            tag = "hud_toggle_button",
-                            onClick = onToggleHud
-                        )
                     }
+                }
+            }
+
+            // Palanca GAS + Timón ◄ / ► en esquina inferior izquierda
+            Row(
+                modifier = Modifier.alpha(if (controlsLocked) 0.42f else 1f),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ThrottleLever(
+                    throttle = telemetry.throttle,
+                    enabled = !controlsLocked,
+                    onThrottleChange = onThrottleChange
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    HoldActionPill(
+                        label = "◄",
+                        active = false,
+                        minHeightDp = 48,
+                        enabled = !controlsLocked,
+                        tag = "rudder_left_button",
+                        modifier = Modifier.width(52.dp),
+                        onPressChange = { pressed -> onYawChange(if (pressed) -0.85f else 0f) }
+                    )
+                    HoldActionPill(
+                        label = "►",
+                        active = false,
+                        minHeightDp = 48,
+                        enabled = !controlsLocked,
+                        tag = "rudder_right_button",
+                        modifier = Modifier.width(52.dp),
+                        onPressChange = { pressed -> onYawChange(if (pressed) 0.85f else 0f) }
+                    )
                 }
             }
         }
 
-        // ─── ESQUINA INFERIOR IZQUIERDA COMPACTA: GAS + ◄ / ► ─────────────────
-        // (Centro inferior 100% despejado para el tablero y pedales de la cabina 3D)
-        Row(
+        // ─── CÁPSULA INFERIOR INTELIGENTE: DESPEGAR (auto-oculta >= 10 m AGL) ──
+        val showTakeoffCapsule = onSurface &&
+            telemetry.altitudeAglM < 10.0f &&
+            easyFlightMode &&
+            !telemetry.combatActive &&
+            !telemetry.cinematicTakeoffActive &&
+            !telemetry.cinematicLandingActive
+        AnimatedVisibility(
+            visible = showTakeoffCapsule,
+            enter = fadeIn(tween(220)) + slideInVertically { it / 2 },
+            exit = fadeOut(tween(220)) + slideOutVertically { it / 2 },
             modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(bottom = 4.dp)
-                .alpha(if (controlsLocked) 0.42f else 1f),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp)
         ) {
-            ThrottleLever(
-                throttle = telemetry.throttle,
-                enabled = !controlsLocked,
-                onThrottleChange = onThrottleChange
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                HoldActionPill(
-                    label = "◄",
-                    active = false,
-                    minHeightDp = 48,
-                    enabled = !controlsLocked,
-                    tag = "rudder_left_button",
-                    modifier = Modifier.width(52.dp),
-                    onPressChange = { pressed -> onYawChange(if (pressed) -0.85f else 0f) }
-                )
-                HoldActionPill(
-                    label = "►",
-                    active = false,
-                    minHeightDp = 48,
-                    enabled = !controlsLocked,
-                    tag = "rudder_right_button",
-                    modifier = Modifier.width(52.dp),
-                    onPressChange = { pressed -> onYawChange(if (pressed) 0.85f else 0f) }
-                )
+            HudGlassSurface(
+                shape = RoundedCornerShape(50),
+                tintAlpha = 0.62f,
+                borderColor = AvionicsGreen.copy(alpha = 0.45f),
+                modifier = Modifier.testTag("takeoff_prompt_capsule")
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "¿Activar despegue automático?",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        maxLines = 1
+                    )
+                    HudGlassActionPill(
+                        label = "DESPEGAR",
+                        active = true,
+                        activeTint = Color(0xFF1F3E31),
+                        activeContent = AvionicsGreen,
+                        borderColor = AvionicsGreen.copy(alpha = 0.65f),
+                        minHeightDp = 48,
+                        horizontalPaddingDp = 16,
+                        tag = "auto_takeoff_button",
+                        onClick = onAutoTakeoff
+                    )
+                }
             }
         }
 
@@ -764,7 +881,6 @@ private fun VirtualJoystick(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val c = Offset(size.width / 2f, size.height / 2f)
             val rOuter = size.width * 0.45f
-            // Base translúcida con reflejo superior interior
             drawCircle(CockpitDeep.copy(alpha = 0.42f), radius = rOuter, center = c)
             drawCircle(
                 brush = Brush.verticalGradient(
@@ -781,7 +897,6 @@ private fun VirtualJoystick(
             drawLine(Color.White.copy(alpha = 0.18f), Offset(c.x, c.y - rOuter * 0.72f), Offset(c.x, c.y + rOuter * 0.72f), 0.9.dp.toPx())
 
             val kc = Offset(c.x + knobX, c.y + knobY)
-            // Halo sutil y pomo con reflejo diagonal
             drawCircle(AvionicsBlue.copy(alpha = 0.16f), radius = 29.dp.toPx(), center = kc)
             drawCircle(
                 brush = Brush.radialGradient(
@@ -844,7 +959,6 @@ private fun ThrottleLever(
                 val padY = 12.dp.toPx()
                 val trackH = size.height - padY * 2f
 
-                // Carcasa translúcida + borde fino cristal
                 drawRoundRect(
                     color = CockpitDeep.copy(alpha = 0.46f),
                     topLeft = Offset.Zero,
@@ -859,7 +973,6 @@ private fun ThrottleLever(
                     style = Stroke(0.9.dp.toPx())
                 )
 
-                // Marcas graduadas (0%, 25%, 50%, 75%, 100%)
                 for (i in 0..4) {
                     val y = padY + trackH * (i / 4f)
                     val tickW = if (i == 0 || i == 2 || i == 4) 8.dp.toPx() else 5.dp.toPx()
@@ -877,7 +990,6 @@ private fun ThrottleLever(
                     )
                 }
 
-                // Canal central
                 drawRoundRect(
                     color = Color.Black.copy(alpha = 0.42f),
                     topLeft = Offset(left, padY),
@@ -885,7 +997,6 @@ private fun ThrottleLever(
                     cornerRadius = CornerRadius(7.dp.toPx())
                 )
 
-                // Relleno en gradiente (azul aviación -> ámbar sobre 88%)
                 val fillH = trackH * throttle.coerceIn(0f, 1f)
                 val fillBrush = if (throttle > 0.88f) {
                     Brush.verticalGradient(
@@ -909,7 +1020,6 @@ private fun ThrottleLever(
                     )
                 }
 
-                // Palanca metálica con reflejo
                 val knobY = size.height - padY - fillH
                 drawRoundRect(
                     brush = Brush.verticalGradient(

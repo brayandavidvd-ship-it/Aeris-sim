@@ -33,6 +33,7 @@ class ControlInput {
     // Controles discretos
     var flapsStep = 0      // 0, 1, 2 (0%, 50%, 100%)
     var gearTargetDown = true
+    var parkingBrake = true
     var brakesHeld = false
     var lightsOn = true
     var trimPitch = 0f     // [-1.0..1.0]
@@ -55,6 +56,7 @@ class ControlInput {
         yaw = rawYaw * sensitivity
         if (gamepadThrottleActive) {
             throttle = gamepadThrottle.coerceIn(0f, 1f)
+            if (throttle > 0.10f) parkingBrake = false
         }
     }
 
@@ -68,6 +70,7 @@ class ControlInput {
         throttle = initialThrottle.coerceIn(0f, 1f)
         flapsStep = 0
         gearTargetDown = true
+        parkingBrake = initialThrottle <= 0.05f
         brakesHeld = false
         trimPitch = 0f
         requestToggleAutopilot = false

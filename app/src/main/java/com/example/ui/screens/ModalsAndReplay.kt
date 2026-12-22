@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
@@ -21,6 +28,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -207,3 +215,110 @@ fun ReplayControlBar(
         }
     }
 }
+
+/** Diálogo M3 mate de pausa con Reanudar, Reiniciar vuelo y Volver al menú principal. */
+@Composable
+fun PauseDialog(
+    onResume: () -> Unit,
+    onRestart: () -> Unit,
+    onMainMenu: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("pause_dialog_overlay"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = CockpitDeep.copy(alpha = 0.94f),
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, CockpitBorder.copy(alpha = 0.72f)),
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .testTag("pause_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Vuelo en pausa",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary
+                )
+                Button(
+                    onClick = onResume,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AvionicsBlue,
+                        contentColor = Color(0xFF0E141A)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("pause_resume_button")
+                ) {
+                    Text("Reanudar")
+                }
+                OutlinedButton(
+                    onClick = onRestart,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, CockpitBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("pause_restart_button")
+                ) {
+                    Text("Reiniciar vuelo", color = TextPrimary)
+                }
+                TextButton(
+                    onClick = onMainMenu,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("pause_main_menu_button")
+                ) {
+                    Text("Volver al menú principal", color = TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+/** Aviso horizontal discreto glass-lite al completar aterrizaje y estacionamiento. */
+@Composable
+fun DiscreteLandingToast(
+    message: String?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = !message.isNullOrBlank(),
+        enter = fadeIn(tween(260)) + slideInVertically { -it / 2 },
+        exit = fadeOut(tween(260)) + slideOutVertically { -it / 2 },
+        modifier = modifier
+            .safeDrawingPadding()
+            .padding(top = 60.dp, start = 16.dp, end = 16.dp)
+    ) {
+        Surface(
+            color = CockpitDeep.copy(alpha = 0.78f),
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.dp, AvionicsGreen.copy(alpha = 0.55f)),
+            onClick = onDismiss,
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .testTag("landing_toast_banner")
+        ) {
+            Text(
+                text = message.orEmpty(),
+                style = MaterialTheme.typography.labelLarge,
+                color = TextPrimary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+            )
+        }
+    }
+}
+

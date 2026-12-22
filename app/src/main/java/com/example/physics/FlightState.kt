@@ -76,6 +76,7 @@ class FlightState {
     var gearPosition = 1f // 1 = desplegado, 0 = retraído
     var gearTarget = 1f
     var brakes = 0f
+    var parkingBrake = true
     var lightsOn = true
     var trimPitch = 0f
 
@@ -105,6 +106,7 @@ class FlightState {
     var assistPhase: AssistPhase = AssistPhase.NONE
     var autoLandPhase: AutoLandPhase = AutoLandPhase.NONE
     var assistTargetAirfieldCode: String = "SCSC"
+    var cinematicTakeoffActive = false
     var cinematicLandingActive = false
     var cinematicLandingCompleted = false
     var cinematicPhaseLabel: String = ""
@@ -153,6 +155,7 @@ class FlightState {
         gearPosition = src.gearPosition
         gearTarget = src.gearTarget
         brakes = src.brakes
+        parkingBrake = src.parkingBrake
         lightsOn = src.lightsOn
         trimPitch = src.trimPitch
         onGround = src.onGround
@@ -178,6 +181,7 @@ class FlightState {
         assistPhase = src.assistPhase
         autoLandPhase = src.autoLandPhase
         assistTargetAirfieldCode = src.assistTargetAirfieldCode
+        cinematicTakeoffActive = src.cinematicTakeoffActive
         cinematicLandingActive = src.cinematicLandingActive
         cinematicLandingCompleted = src.cinematicLandingCompleted
         cinematicPhaseLabel = src.cinematicPhaseLabel
@@ -232,6 +236,7 @@ data class TelemetryUiState(
     val flaps: Float = 0f,
     val gearDown: Boolean = true,
     val brakes: Boolean = false,
+    val parkingBrake: Boolean = true,
     val lightsOn: Boolean = true,
     val trimPitch: Float = 0f,
     val autopilotEnabled: Boolean = false,
@@ -241,6 +246,7 @@ data class TelemetryUiState(
     val apTargetHeadingDeg: Float = 0f,
     val apAvoidingTerrain: Boolean = false,
     val assistPhase: AssistPhase = AssistPhase.NONE,
+    val cinematicTakeoffActive: Boolean = false,
     val cinematicLandingActive: Boolean = false,
     val cinematicLandingCompleted: Boolean = false,
     val cinematicPhaseLabel: String = "",
@@ -263,6 +269,7 @@ data class TelemetryUiState(
     val nextAirfieldCode: String = "SSSN",
     val nextAirfieldName: String = "Sierra Norte",
     val nextAirfieldDistKm: Float = 8.0f,
+    val nearestAirfieldDistKm: Float = 0.0f,
     val combatActive: Boolean = false,
     val combatKills: Int = 0,
     val combatScore: Int = 0,

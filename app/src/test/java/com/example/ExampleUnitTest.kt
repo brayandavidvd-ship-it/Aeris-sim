@@ -509,16 +509,16 @@ class ExampleUnitTest {
         assertEquals(2, input.flapsStep)
         assertTrue(input.gearTargetDown)
 
-        // Paso 3: avanzar la spline cinemática hasta parada completa en pista (0 km/h)
+        // Paso 3: avanzar la spline cinemática (16.5 s + estacionamiento Fase 4) hasta parada completa (0 km/h)
         var finished = false
-        for (i in 0 until 120 * 16) {
+        for (i in 0 until 120 * 19) {
             physics.step(state, input, weather, dt)
             if (state.cinematicLandingCompleted) {
                 finished = true
                 break
             }
         }
-        assertTrue("Expected cinematic auto-landing to complete within 16 s", finished)
+        assertTrue("Expected cinematic auto-landing to complete within 19 s", finished)
         assertTrue(state.onGround)
         assertEquals(0f, state.groundSpeedMs, 0.01f)
         assertEquals(0f, input.throttle, 0.001f)
@@ -613,7 +613,7 @@ class ExampleUnitTest {
             steps++
         }
         assertTrue("Expected cinematic landing to finish", finished)
-        assertEquals(setOf(0, 1, 2), seenShots)
+        assertEquals(setOf(0, 1, 2, 3), seenShots)
         assertTrue("Expected touchdown smoke to trigger", sawTouchdownSmoke)
         assertTrue(state.cinematicLandingCompleted)
         assertTrue(!state.cinematicLandingActive)
@@ -678,6 +678,120 @@ class ExampleUnitTest {
         assertTrue(steps.indexOf(com.example.ui.MenuStep.MODE) < steps.indexOf(com.example.ui.MenuStep.WEATHER_TIME))
         assertTrue(steps.indexOf(com.example.ui.MenuStep.WEATHER_TIME) < steps.indexOf(com.example.ui.MenuStep.DEPARTURE_MAP))
     }
+
+    @Test
+    fun parkingBrakeHoldsAtZeroAndReleasesAboveTenPercentThrottle() {
+        val physics = FlightPhysicsEngine(AircraftCatalog.cessna)
+        val state = FlightState()
+        val input = ControlInput()
+        val weather = WeatherState()
+        input.resetFlightControls(initialThrottle = 0f)
+        physics.resetOnAirfield(state, WorldAirfields.costaSur, startAirborne = false)
+
+        assertTrue("Expected parkingBrake ON at spawn", state.parkingBrake)
+        assertTrue("Expected input.parkingBrake ON at spawn", input.parkingBrake)
+
+        val dt = 1f / 120f
+        // Con GAS 8% (< 10%) debe seguir clavado a 0 km/h
+        input.throttle = 0.08f
+        repeat(60) {
+            input.mergeAxes()
+            physics.step(state, input, weather, dt)
+        }
+        assertEquals(0f, state.groundSpeedMs, 0.001f)
+        assertTrue("Expected parkingBrake still active at 8% throttle", state.parkingBrake)
+
+        // Con GAS 25% (> 10%) debe liberarse automáticamente y acelerar
+        input.throttle = 0.25f
+        repeat(120) {
+            input.mergeAxes()
+            physics.step(state, input, weather, dt)
+        }
+        assertTrue("Expected parkingBrake released above 10% throttle", !state.parkingBrake)
+        assertTrue("Expected aircraft to accelerate after release, got ${state.groundSpeedMs}", state.groundSpeedMs > 0.2f)
+    }
+
+    @Test
+    fun cinematicTakeoffCoversThreeShotsAndSkipAbove80mAgl() {
+        val controller = com.example.physics.CinematicTakeoffController()
+        val state = FlightState()
+        val af = WorldAirfields.costaSur
+        val spec = AircraftCatalog.jet
+
+        controller.start(state, af, spec)
+        val seenShots = HashSet<Int>()
+        var finished = false
+        var steps = 0
+        while (!finished && steps < 400) {
+            finished = controller.step(state, 0.05f)
+            seenShots.add(controller.cameraShotIndex)
+            steps++
+        }
+        assertTrue("Expected takeoff cinematic to finish", finished)
+        assertEquals(setOf(0, 1, 2), seenShots)
+        assertTrue("Expected > 80 m AGL after takeoff, got ${state.altitudeAglM}", state.altitudeAglM > 80f)
+        assertEquals(0f, state.gearTarget, 0.01f)
+        assertTrue(!state.cinematicTakeoffActive)
+
+        // Skip inmediato
+        controller.start(state, af, spec)
+        controller.step(state, 1.0f)
+        val skipped = controller.skipToComplete(state)
+        assertEquals(af.code, skipped?.code)
+        assertTrue(state.altitudeAglM > 80f)
+        assertEquals(0f, state.gearPosition, 0.01f)
+    }
+
+    @Test
+    fun cinematicLandingParksCivilAtJetwayAndCombatAtMilitaryBay() {
+        val controller = com.example.physics.CinematicLandingController()
+        val af = WorldAirfields.costaSur
+        val state = FlightState()
+        val gate = com.example.physics.CinematicLandingController.entryGatePosition(af)
+
+        // Civil -> jetway
+        state.setAbsolutePosition(gate[0].toDouble(), gate[1].toDouble(), gate[2].toDouble())
+        controller.start(state, af, gearH = 1.6f, combatClass = false)
+        controller.skipToComplete(state)
+        assertEquals(af.jetwayParkX(), state.position.x, 1.0f)
+        assertEquals(af.jetwayParkZ(), state.position.z, 1.0f)
+        assertTrue("Expected toast summary for civil jetway", !controller.lastToastSummary.isNullOrBlank())
+        assertTrue(controller.lastToastSummary!!.contains("Jetway"))
+
+        // Combate -> bahía militar
+        state.setAbsolutePosition(gate[0].toDouble(), gate[1].toDouble(), gate[2].toDouble())
+        controller.start(state, af, gearH = 1.6f, combatClass = true)
+        controller.skipToComplete(state)
+        assertEquals(af.militaryBayX(), state.position.x, 1.0f)
+        assertEquals(af.militaryBayZ(), state.position.z, 1.0f)
+        assertTrue("Expected toast summary for combat bay", !controller.lastToastSummary.isNullOrBlank())
+        assertTrue(controller.lastToastSummary!!.contains("Bahía militar"))
+    }
+
+    @Test
+    fun worldMacroLayoutCountsRealScaleAssetsAndReportsExactMetrics() {
+        val layout = com.example.world.WorldMacroLayout.getOrBuild()
+        println(
+            "MACRO_REPORT CITIES=${layout.cityCount} METROPOLIS=${layout.metropolisCount} TOWNS=${layout.townCount} " +
+                "ROADS=${layout.totalRoadSegments} AIRPORTS=${WorldAirfields.all.size} " +
+                "SOLAR_FARMS=${layout.solarFarmCenters.size} SOLAR_PANELS=${layout.totalSolarPanels} " +
+                "WIND_FARMS=${layout.windFarmCenters.size} WIND_TURBINES=${layout.totalWindTurbines} " +
+                "NUCLEAR_PLANTS=${layout.nuclearPlants.size} PORTS=${layout.ports.size} " +
+                "SHIPS=${layout.totalShips} BUILDINGS=${layout.totalBuildings} CARS=${layout.totalCars} " +
+                "TOTAL_INSTANCES=${layout.totalInstances} SPATIAL_CELLS=${layout.spatialGrid.size}"
+        )
+        assertEquals(20, layout.cityCount)
+        assertEquals(6, layout.metropolisCount)
+        assertEquals(14, layout.townCount)
+        assertEquals(3, layout.ports.size)
+        assertEquals(2, layout.nuclearPlants.size)
+        assertTrue("Expected 12..20 ships, got ${layout.totalShips}", layout.totalShips in 12..20)
+        assertTrue("Expected MST road segments > 0", layout.totalRoadSegments > 0)
+        assertTrue("Expected real-scale buildings > 500", layout.totalBuildings > 500)
+        assertTrue("Expected solar panels > 0", layout.totalSolarPanels > 0)
+        assertTrue("Expected wind turbines > 0", layout.totalWindTurbines > 0)
+    }
 }
+
 
 

@@ -39,9 +39,10 @@ class FlightGlSurfaceView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val inCockpit = renderer.cameraMode == CameraMode.COCKPIT && !renderer.isMenuBackground
-        val canOrbit = renderer.cameraMode == CameraMode.ORBIT || renderer.isHangarView
+        val inCinematic = (renderer.cinematicLanding?.active == true || renderer.cinematicTakeoff?.active == true) && !renderer.isMenuBackground
+        val canOrbit = !inCinematic && (renderer.cameraMode == CameraMode.ORBIT || renderer.isHangarView)
 
-        if (inCockpit) {
+        if (inCockpit && !inCinematic) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downTouchX = event.x
@@ -94,7 +95,7 @@ class FlightGlSurfaceView(
                 lastTouchX = event.x
                 lastTouchY = event.y
                 renderer.orbitYawRad -= dx * 0.008f
-                renderer.orbitPitchRad = (renderer.orbitPitchRad + dy * 0.006f).coerceIn(0.05f, 1.25f)
+                renderer.orbitPitchRad = (renderer.orbitPitchRad + dy * 0.006f).coerceIn(0.02f, 1.32f)
                 if (renderer.isHangarView) {
                     renderer.isUserDraggingHangar = true
                     renderer.hangarLastDragMs = System.currentTimeMillis()

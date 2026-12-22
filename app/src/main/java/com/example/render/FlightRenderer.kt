@@ -8,6 +8,7 @@ import com.example.modes.TargetKind
 import com.example.physics.AircraftCatalog
 import com.example.physics.AircraftType
 import com.example.physics.CinematicLandingController
+import com.example.physics.CinematicTakeoffController
 import com.example.physics.CombatTargetMarker
 import com.example.physics.FlightState
 import com.example.physics.Frustum
@@ -19,6 +20,7 @@ import com.example.world.LandmarkKind
 import com.example.world.WeatherPreset
 import com.example.world.WeatherState
 import com.example.world.WorldAirfields
+import com.example.world.WorldMacroLayout
 import com.example.world.WorldTerrainSampler
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -33,11 +35,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 enum class CameraMode(val displayName: String) {
-    CHASE("Persecución"),
+    ORBIT("Libre"),
     COCKPIT("Cabina 3D"),
-    ORBIT("Orbital"),
-    TOWER("Torre"),
-    CINEMATIC("Cinemática")
+    CHASE("Persecución"),
+    CINEMATIC("Cinemática"),
+    TOWER("Torre de control")
 }
 
 /** Zonas interactivas de acercamiento animado (300 ms) dentro de la cabina 3D. */
@@ -63,7 +65,7 @@ class FlightRenderer(
     private val onFpsMeasured: (fps: Int, renderScale: Float) -> Unit
 ) : GLSurfaceView.Renderer {
 
-    @Volatile var cameraMode: CameraMode = CameraMode.CHASE
+    @Volatile var cameraMode: CameraMode = CameraMode.ORBIT
     @Volatile var activeAircraftType: AircraftType = AircraftType.CESSNA
     @Volatile var qualityLevel: QualityLevel = QualityLevel.AUTO
     @Volatile var thermalThrottleFactor: Float = 1.0f // [0.65..1.0] de la API térmica
@@ -77,6 +79,7 @@ class FlightRenderer(
     @Volatile var combatSystem: CombatSystem? = null
     @Volatile var airTraffic: AirTrafficSystem? = null
     @Volatile var cinematicLanding: CinematicLandingController? = null
+    @Volatile var cinematicTakeoff: CinematicTakeoffController? = null
     @Volatile var latestCombatMarkers: List<CombatTargetMarker> = emptyList()
 
     fun setUseMetricUnits(metric: Boolean) {
@@ -92,6 +95,8 @@ class FlightRenderer(
     fun prepareUltraWorldCpu() = ultraWorld.prepareCpuData()
     fun isUltraWorldUploaded(): Boolean = ultraWorld.isUploaded
     fun isUltraWorldPrepared(): Boolean = ultraWorld.isPrepared
+    val ultraDrawCalls: Int get() = ultraWorld.lastDrawCalls
+    fun getWorldLayoutSummary(): WorldMacroLayout? = ultraWorld.getLayout()
 
     // Rotación orbital táctil y pausa en Hangar
     @Volatile var orbitYawRad: Float = 0.55f
@@ -505,7 +510,9 @@ class FlightRenderer(
 
         val aspect = screenW.toFloat() / screenH.toFloat()
         val cine = cinematicLanding
+        val cineTk = cinematicTakeoff
         val fov = when {
+            cineTk != null && cineTk.active && !isMenuBackground -> cineTk.cameraFovDeg
             cine != null && cine.active && !isMenuBackground -> cine.cameraFovDeg
             cameraMode == CameraMode.COCKPIT -> 62f
             cameraMode == CameraMode.CINEMATIC -> 48f
@@ -623,10 +630,10 @@ class FlightRenderer(
             terrainManager.drawForests(frustum, tier.treeMaxDist, camPos.x, camPos.z, tier.treeTiers)
         }
 
-        // 4. Aeródromos (pistas, marcas, PAPI, luces de aproximación, torres, mangas de viento y landmarks)
+        // 4. Aeródromos (pistas, taxiway, terminal c/jetways, base militar, PAPI, luces y landmarks)
         prepareLitShader(dayFactor, stormFactor, fogR, fogG, fogB, activeShadowMode)
-        drawAirfields(dayFactor, tier.postMode >= 1)
-        drawLandmarks(dayFactor)
+        drawAirfields(dayFactor, tier.postMode >= 1, tier)
+        drawLandmarks(dayFactor, tier)
 
         // Sombra proyectada simple bajo la aeronave en nivel Medio
         if (activeShadowMode == 1) {
@@ -675,7 +682,8 @@ class FlightRenderer(
             GLES30.glDepthMask(true)
             GLES30.glDisable(GLES30.GL_BLEND)
         }
-        if (cameraMode == CameraMode.COCKPIT && !isMenuBackground && (cl == null || !cl.active)) {
+        val tkActive = cinematicTakeoff?.active == true
+        if (cameraMode == CameraMode.COCKPIT && !isMenuBackground && (cl == null || !cl.active) && !tkActive) {
             drawCockpitInstruments(renderState, dayFactor)
         }
 
@@ -734,6 +742,12 @@ class FlightRenderer(
             return
         }
 
+        val activeTakeoff = cinematicTakeoff
+        if (!isMenuBackground && activeTakeoff != null && activeTakeoff.active) {
+            activeTakeoff.computeCameraPose(renderState, camPos, camTarget)
+            camUp.set(0f, 1f, 0f)
+            return
+        }
         val activeCine = cinematicLanding
         if (!isMenuBackground && activeCine != null && activeCine.active) {
             activeCine.computeCameraPose(renderState, camPos, camTarget)
@@ -968,13 +982,83 @@ class FlightRenderer(
         GLES30.glUniform1i(litShader.uniform("uShadowMapFar"), 1)
     }
 
-    private fun drawAirfields(dayFactor: Float, halosEnabled: Boolean) {
+    private fun drawAirfields(dayFactor: Float, halosEnabled: Boolean, tier: QualityLevel) {
         val lightsBoost = if (dayFactor < 0.55f || weather.preset.rainIntensity > 0.3f) 1.55f else 0.85f
+        val fullAirport = tier != QualityLevel.LOW
+        val isUltra = tier == QualityLevel.ULTRA
+        val glassGlow = if (dayFactor < 0.55f) 0.42f else 0.06f
 
         for (af in WorldAirfields.all) {
             val y = af.elevationM + 0.14f
             // Asfalto principal
             drawBox(af.centerX, y, af.centerZ, af.headingDeg, af.widthM, 0.25f, af.lengthM, 0.14f, 0.15f, 0.17f, 0.05f, 0.85f)
+
+            // Aeropuerto completo a escala real en Medio, Alto y Ultra
+            if (fullAirport) {
+                val txOffset = af.widthM * 0.5f + 58f
+                val twX = af.centerX + af.rightX * txOffset
+                val twZ = af.centerZ + af.rightZ * txOffset
+                // Calle de rodaje paralela (taxiway)
+                drawBox(twX, y - 0.02f, twZ, af.headingDeg, 18f, 0.22f, af.lengthM * 0.88f, 0.17f, 0.18f, 0.20f, 0.04f, 0.88f)
+                // 3 calles de conexión entre pista y taxiway
+                for (frac in floatArrayOf(-0.36f, 0f, 0.36f)) {
+                    val cx = af.centerX + af.forwardX * (af.lengthM * frac) + af.rightX * (txOffset * 0.5f)
+                    val cz = af.centerZ + af.forwardZ * (af.lengthM * frac) + af.rightZ * (txOffset * 0.5f)
+                    drawBox(cx, y - 0.03f, cz, af.headingDeg, txOffset + 8f, 0.21f, 22f, 0.17f, 0.18f, 0.20f, 0.04f, 0.88f)
+                }
+
+                // Plataforma civil (apron) frente a la terminal
+                val apronX = af.terminalX - af.rightX * 48f
+                val apronZ = af.terminalZ - af.rightZ * 48f
+                drawBox(apronX, y - 0.04f, apronZ, af.headingDeg, 96f, 0.20f, 260f, 0.24f, 0.25f, 0.26f, 0.03f, 0.92f)
+
+                // Terminal principal a escala real (160 × 22 × 40 m) con fachada acristalada
+                drawBox(af.terminalX, af.elevationM + 10.5f, af.terminalZ, af.headingDeg, 40f, 21f, 160f, 0.78f, 0.80f, 0.82f, 0.12f, 0.58f)
+                drawBoxEmissive(
+                    af.terminalX - af.rightX * 20.4f, af.elevationM + 10.5f, af.terminalZ - af.rightZ * 20.4f,
+                    af.headingDeg, 1.2f, 13f, 146f,
+                    0.20f, 0.34f, 0.46f,
+                    0.55f * glassGlow, 0.48f * glassGlow, 0.30f * glassGlow
+                )
+                // Voladizo de techo de terminal
+                drawBox(af.terminalX - af.rightX * 6f, af.elevationM + 21.8f, af.terminalZ - af.rightZ * 6f, af.headingDeg, 54f, 2.2f, 174f, 0.44f, 0.47f, 0.51f, 0.32f, 0.48f)
+
+                // 3 puentes de abordaje (jetways) apuntando a la zona de estacionamiento civil
+                for (jwOff in floatArrayOf(-46f, 0f, 46f)) {
+                    val jx = af.terminalX - af.rightX * 32f + af.forwardX * jwOff
+                    val jz = af.terminalZ - af.rightZ * 32f + af.forwardZ * jwOff
+                    drawBox(jx, af.elevationM + 5.6f, jz, af.headingDeg, 26f, 3.8f, 4.4f, 0.84f, 0.85f, 0.87f, 0.25f, 0.55f)
+                }
+
+                // Estacionamiento exterior y centro comercial anexo pequeño
+                val lotX = af.terminalX + af.rightX * 56f
+                val lotZ = af.terminalZ + af.rightZ * 56f
+                drawBox(lotX, y - 0.05f, lotZ, af.headingDeg, 64f, 0.16f, 180f, 0.15f, 0.16f, 0.18f, 0.02f, 0.92f)
+                if (isUltra) {
+                    for (ci in -3..3) {
+                        val px = lotX + af.forwardX * (ci * 22f)
+                        val pz = lotZ + af.forwardZ * (ci * 22f)
+                        drawBox(px - af.rightX * 12f, af.elevationM + 1.0f, pz - af.rightZ * 12f, af.headingDeg, 4.2f, 1.8f, 2.2f, 0.72f, 0.26f, 0.22f, 0.3f, 0.4f)
+                        drawBox(px + af.rightX * 12f, af.elevationM + 1.0f, pz + af.rightZ * 12f, af.headingDeg, 4.2f, 1.8f, 2.2f, 0.80f, 0.82f, 0.86f, 0.3f, 0.4f)
+                    }
+                }
+                val mallX = af.terminalX + af.rightX * 116f
+                val mallZ = af.terminalZ + af.rightZ * 116f
+                drawBox(mallX, af.elevationM + 7.5f, mallZ, af.headingDeg, 36f, 15f, 84f, 0.74f, 0.71f, 0.66f, 0.10f, 0.72f)
+                // Calle de acceso
+                drawBox(mallX - af.rightX * 32f, y - 0.05f, mallZ - af.rightZ * 32f, af.headingDeg, 60f, 0.15f, 12f, 0.16f, 0.17f, 0.19f, 0.02f, 0.90f)
+
+                // Plataforma y refugios militares separados (lado izquierdo opuesto a la terminal)
+                val milX = af.militaryBayX()
+                val milZ = af.militaryBayZ()
+                drawBox(milX, y - 0.04f, milZ, af.headingDeg, 90f, 0.20f, 150f, 0.22f, 0.24f, 0.23f, 0.04f, 0.90f)
+                drawBox(milX + af.rightX * 52f, y - 0.04f, milZ + af.rightZ * 52f, af.headingDeg, 56f, 0.19f, 18f, 0.20f, 0.21f, 0.21f, 0.04f, 0.90f)
+                for (sh in floatArrayOf(-38f, 38f)) {
+                    val sx = milX - af.rightX * 26f + af.forwardX * sh
+                    val sz = milZ - af.rightZ * 26f + af.forwardZ * sh
+                    drawBox(sx, af.elevationM + 5.0f, sz, af.headingDeg, 26f, 10f, 22f, 0.34f, 0.36f, 0.33f, 0.22f, 0.78f)
+                }
+            }
 
             // Eje central discontinuo blanco
             val dashCount = 14
@@ -1075,11 +1159,13 @@ class FlightRenderer(
         }
     }
 
-    private fun drawLandmarks(dayFactor: Float) {
+    private fun drawLandmarks(dayFactor: Float, tier: QualityLevel) {
         val maxDistSq = 9500f * 9500f
         val beaconPulse = if (sin(weather.simTimeSec * 2.2f) > 0.35f) 1.55f else 0.15f
         val bladeAngle = (weather.simTimeSec * 38f) % 360f
         for (lm in WorldAirfields.landmarks) {
+            // La terminal real-scale se dibuja en drawAirfields para Medio, Alto y Ultra
+            if (lm.kind == LandmarkKind.TERMINAL && tier != QualityLevel.LOW) continue
             val dx = lm.x - camPos.x
             val dz = lm.z - camPos.z
             if (dx * dx + dz * dz > maxDistSq) continue

@@ -27,12 +27,22 @@ data class Airfield(
     val forwardZ: Float = -cos(headingRad)
     val rightX: Float = cos(headingRad)
     val rightZ: Float = sin(headingRad)
-    val towerX: Float = centerX + rightX * (widthM * 0.5f + 56f)
-    val towerZ: Float = centerZ + rightZ * (widthM * 0.5f + 56f)
+    val towerX: Float = centerX + rightX * (widthM * 0.5f + 115f)
+    val towerZ: Float = centerZ + rightZ * (widthM * 0.5f + 115f)
+    val terminalX: Float = centerX + rightX * (widthM * 0.5f + 190f)
+    val terminalZ: Float = centerZ + rightZ * (widthM * 0.5f + 190f)
 
     /** Posición inicial en cabecera Sur de la pista mirando en sentido forward. */
     fun takeoffSpawnX(): Float = centerX - forwardX * (lengthM * 0.42f)
     fun takeoffSpawnZ(): Float = centerZ - forwardZ * (lengthM * 0.42f)
+
+    /** Punto de estacionamiento civil frente al puente de abordaje (jetway) de la terminal. */
+    fun jetwayParkX(): Float = terminalX - rightX * 42f
+    fun jetwayParkZ(): Float = terminalZ - rightZ * 42f
+
+    /** Plataforma militar apartada de la terminal para cazas de combate. */
+    fun militaryBayX(): Float = centerX - rightX * (widthM * 0.5f + 112f) - forwardX * (lengthM * 0.14f)
+    fun militaryBayZ(): Float = centerZ - rightZ * (widthM * 0.5f + 112f) - forwardZ * (lengthM * 0.14f)
 }
 
 /** Punto de referencia procedural renderizado alrededor de los aeródromos y costa. */
@@ -69,22 +79,22 @@ data class Waypoint(
 enum class WaypointKind { AIRFIELD, PEAK, BAY, CANYON, LIGHTHOUSE, BRIDGE }
 
 object WorldAirfields {
-    // 1. Costa Sur — Puerto costero y faro
+    // 1. Costa Sur — Aeropuerto internacional costero (2400 × 45 m)
     val costaSur = Airfield(
         code = "SCSC",
         name = "Costa Sur",
-        regionLabel = "Puerto y faro",
+        regionLabel = "Puerto y metrópolis",
         centerX = 0f,
         centerZ = 0f,
         elevationM = 16f,
         headingDeg = 0f,
-        lengthM = 1650f,
-        widthM = 48f,
+        lengthM = 2400f,
+        widthM = 45f,
         shortName = "Costa Sur",
         biomeLabel = "Costa y puerto"
     )
 
-    // 2. Sierra Norte — Pista en valle alpino (~8.0 km al Noreste)
+    // 2. Sierra Norte — Pista en valle alpino (1950 × 45 m, ~8.0 km al Noreste)
     val sierraNorte = Airfield(
         code = "SSSN",
         name = "Sierra Norte",
@@ -93,13 +103,13 @@ object WorldAirfields {
         centerZ = -7494f,
         elevationM = 92f,
         headingDeg = 35f,
-        lengthM = 1520f,
-        widthM = 44f,
+        lengthM = 1950f,
+        widthM = 45f,
         shortName = "Sierra Norte",
         biomeLabel = "Sierra alpina"
     )
 
-    // 3. Lago Esmeralda — Zona de lagos, puentes e islas (~21.2 km al Noroeste)
+    // 3. Lago Esmeralda — Zona de lagos, puentes e islas (2100 × 45 m)
     val lagoEsmeralda = Airfield(
         code = "SSLE",
         name = "Lago Esmeralda",
@@ -108,13 +118,13 @@ object WorldAirfields {
         centerZ = -17200f,
         elevationM = 28f,
         headingDeg = 120f,
-        lengthM = 1580f,
-        widthM = 46f,
+        lengthM = 2100f,
+        widthM = 45f,
         shortName = "Lago Esmeralda",
         biomeLabel = "Lagos y puentes"
     )
 
-    // 4. Meseta Este — Cañón árido y meseta rocosa (~23.7 km al Este)
+    // 4. Meseta Este — Cañón árido y aeropuerto pesado (2600 × 45 m)
     val mesetaEste = Airfield(
         code = "SSME",
         name = "Meseta Este",
@@ -123,13 +133,13 @@ object WorldAirfields {
         centerZ = -7600f,
         elevationM = 148f,
         headingDeg = 270f,
-        lengthM = 1750f,
-        widthM = 50f,
+        lengthM = 2600f,
+        widthM = 45f,
         shortName = "Meseta Este",
         biomeLabel = "Meseta y cañón"
     )
 
-    // 5. Bahía Azul — Puerto pesquero costero al Suroeste (~5.5 km)
+    // 5. Bahía Azul — Puerto costero al Suroeste (1850 × 45 m)
     val bahiaAzul = Airfield(
         code = "SSBA",
         name = "Bahía Azul",
@@ -138,13 +148,13 @@ object WorldAirfields {
         centerZ = 2600f,
         elevationM = 12f,
         headingDeg = 18f,
-        lengthM = 1480f,
-        widthM = 44f,
+        lengthM = 1850f,
+        widthM = 45f,
         shortName = "Bahía Azul",
         biomeLabel = "Península costera"
     )
 
-    // 6. Paso del Volcán — Altiplano norte (~22.2 km al Noreste)
+    // 6. Paso del Volcán — Altiplano norte (2200 × 45 m)
     val pasoVolcan = Airfield(
         code = "SSPV",
         name = "Paso del Volcán",
@@ -153,8 +163,8 @@ object WorldAirfields {
         centerZ = -18800f,
         elevationM = 186f,
         headingDeg = 305f,
-        lengthM = 1620f,
-        widthM = 46f,
+        lengthM = 2200f,
+        widthM = 45f,
         shortName = "Volcán",
         biomeLabel = "Altiplano rocoso"
     )
