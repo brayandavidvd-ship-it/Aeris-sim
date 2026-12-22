@@ -48,8 +48,32 @@ class FlightPhysicsEngine(
     private var apTerrainCheckAccum = 0f
     private var apTerrainClearTimer = 0f
     private var apTempAvoidAltM: Float? = null
+    private var apWasActive = false
+    private var apRampTimer = 0f
+    private var apRollFiltered = 0f
+    private var apPitchFiltered = 0f
+    private var apYawFiltered = 0f
     val cinematicTakeoff = CinematicTakeoffController()
     val cinematicLanding = CinematicLandingController()
+
+    // Parámetros base del piloto automático PD (expuestos para pruebas JVM)
+    val apKpRoll = 0.055f
+    val apKdRoll = 0.14f
+    val apKpPitch = 0.07f
+    val apKdPitch = 0.18f
+    val apRampDurationSec = 1.5f
+    val apTerrainHysteresisSec = 3.0f
+
+    fun resetAutopilotState() {
+        apTerrainCheckAccum = 0f
+        apTerrainClearTimer = 0f
+        apTempAvoidAltM = null
+        apWasActive = false
+        apRampTimer = 0f
+        apRollFiltered = 0f
+        apPitchFiltered = 0f
+        apYawFiltered = 0f
+    }
 
     // Eventos transitorios leídos por el coordinador (háptica, audio, puntuación)
     var touchdownEvent = false
@@ -80,9 +104,7 @@ class FlightPhysicsEngine(
         state.autopilotEnabled = false
         state.autopilotAltHold = true
         state.apAvoidingTerrain = false
-        apTerrainCheckAccum = 0f
-        apTerrainClearTimer = 0f
-        apTempAvoidAltM = null
+        resetAutopilotState()
         cinematicTakeoff.cancel()
         cinematicLanding.cancel()
         state.cinematicTakeoffActive = false
@@ -281,12 +303,25 @@ class FlightPhysicsEngine(
                         state.autopilotEnabled = false
                         state.autopilotAltHold = true
                         state.apAvoidingTerrain = false
-                        apTempAvoidAltM = null
-                        apTerrainClearTimer = 0f
+                        resetAutopilotState()
                     } else {
+                        if (!apWasActive) {
+                            apWasActive = true
+                            apRampTimer = 0f
+                            apRollFiltered = state.aileron.coerceIn(-0.4f, 0.4f)
+                            apPitchFiltered = (state.elevator - state.trimPitch * 0.5f).coerceIn(-0.4f, 0.4f)
+                            apYawFiltered = state.rudder.coerceIn(-0.2f, 0.2f)
+                            apTerrainCheckAccum = 0.10f // evaluar terreno en el primer tick
+                            apTerrainClearTimer = 0f
+                        }
+                        apRampTimer = min(apRampDurationSec, apRampTimer + dt)
+                        val rampT = (apRampTimer / apRampDurationSec).coerceIn(0f, 1f)
+                        val rampGain = rampT * rampT * (3f - 2f * rampT)
+
                         // Evaluación de evasión de terreno a ~10 Hz (lookahead 500–3500 m, lateral ±150 m)
                         apTerrainCheckAccum += dt
                         if (apTerrainCheckAccum >= 0.10f) {
+                            val checkDt = apTerrainCheckAccum
                             apTerrainCheckAccum = 0f
                             val hRad = Math.toRadians(state.headingDeg.toDouble())
                             val fx = sin(hRad).toFloat()
@@ -303,14 +338,15 @@ class FlightPhysicsEngine(
                                     if (sh > maxTerrainAhead) maxTerrainAhead = sh
                                 }
                             }
+                            val desiredAvoidAlt = maxTerrainAhead + 180f
                             val effectiveCruiseRef = if (state.autopilotAltHold) state.apTargetAltM else state.position.y
                             if (effectiveCruiseRef - maxTerrainAhead < 150f || state.position.y - maxTerrainAhead < 150f) {
-                                apTempAvoidAltM = max(apTempAvoidAltM ?: 0f, maxTerrainAhead + 180f)
+                                apTempAvoidAltM = max(apTempAvoidAltM ?: 0f, desiredAvoidAlt)
                                 state.apAvoidingTerrain = true
                                 apTerrainClearTimer = 0f
                             } else if (state.apAvoidingTerrain) {
-                                apTerrainClearTimer += 0.10f
-                                if (apTerrainClearTimer >= 3.0f) {
+                                apTerrainClearTimer += checkDt
+                                if (apTerrainClearTimer >= apTerrainHysteresisSec) {
                                     state.apAvoidingTerrain = false
                                     apTempAvoidAltM = null
                                     apTerrainClearTimer = 0f
@@ -325,18 +361,49 @@ class FlightPhysicsEngine(
                             max(state.apTargetAltM, groundHere + 150f)
                         }
 
+                        // Ajuste leve de ganancia según clase de aeronave (evita sobreoscilación en cazas ágiles)
+                        val airframeDampScale = when (spec.type) {
+                            AircraftType.FIGHTER, AircraftType.STEALTH -> 0.80f
+                            AircraftType.JET -> 0.90f
+                            else -> 1.0f
+                        }
+
+                        // Control lateral PD + filtro paso bajo exponencial (alpha = 1 - exp(-dt * 4.5))
+                        val hdgErr = wrapAngleDeg(state.apTargetHeadingDeg - state.headingDeg)
+                        val targetBankDeg = if (abs(hdgErr) < 1.2f) {
+                            0f
+                        } else {
+                            (hdgErr * 1.15f).coerceIn(-24f, 24f)
+                        }
+                        val rollRateDegPerSec = -Math.toDegrees(state.angularVelocity.z.toDouble()).toFloat()
+                        val rawRollCmd = ((apKpRoll * airframeDampScale) * (targetBankDeg - state.rollDeg) -
+                            (apKdRoll * airframeDampScale) * rollRateDegPerSec).coerceIn(-1f, 1f)
+                        val alphaRoll = 1f - exp(-dt * 4.5f)
+                        apRollFiltered += (rawRollCmd - apRollFiltered) * alphaRoll
+                        cmdRoll = (apRollFiltered * rampGain).coerceIn(-1f, 1f)
+
+                        // Control vertical PD + banda muerta ±4.0 m + filtro paso bajo (alpha = 1 - exp(-dt * 4.0))
                         if (state.autopilotAltHold || state.apAvoidingTerrain) {
                             val altErr = activeTargetAlt - state.position.y
-                            val targetPitchDeg = if (state.apAvoidingTerrain && altErr > 12f) {
-                                (altErr * 0.14f).coerceIn(6f, 14f)
+                            val targetPitchDeg = if (abs(altErr) <= 4.0f) {
+                                0f
                             } else {
-                                (altErr * 0.08f).coerceIn(-12f, 12f)
+                                (altErr * 0.09f).coerceIn(-9f, 12f)
                             }
-                            cmdPitch = ((targetPitchDeg - state.pitchDeg) * 0.10f).coerceIn(-0.6f, 0.72f)
+                            val pitchRateDegPerSec = Math.toDegrees(state.angularVelocity.x.toDouble()).toFloat()
+                            val rawPitchCmd = ((apKpPitch * airframeDampScale) * (targetPitchDeg - state.pitchDeg) -
+                                (apKdPitch * airframeDampScale) * pitchRateDegPerSec).coerceIn(-1f, 1f)
+                            val alphaPitch = 1f - exp(-dt * 4.0f)
+                            apPitchFiltered += (rawPitchCmd - apPitchFiltered) * alphaPitch
+                            cmdPitch = (apPitchFiltered * rampGain).coerceIn(-1f, 1f)
                         }
-                        val hdgErr = wrapAngleDeg(state.apTargetHeadingDeg - state.headingDeg)
-                        val targetRollDeg = (hdgErr * 1.4f).coerceIn(-28f, 28f)
-                        cmdRoll = ((targetRollDeg - state.rollDeg) * 0.06f).coerceIn(-0.7f, 0.7f)
+
+                        // Amortiguador ligero de guiñada (yaw damper) + coordinación mínima en viraje
+                        val yawRateDegPerSec = Math.toDegrees(state.angularVelocity.y.toDouble()).toFloat()
+                        val rawYawCmd = (yawRateDegPerSec * 0.018f + cmdRoll * 0.14f).coerceIn(-0.45f, 0.45f)
+                        val alphaYaw = 1f - exp(-dt * 5.0f)
+                        apYawFiltered += (rawYawCmd - apYawFiltered) * alphaYaw
+                        cmdYaw = (apYawFiltered * rampGain).coerceIn(-0.45f, 0.45f)
 
                         val spdErr = state.apTargetSpeedMs - state.airspeedMs
                         val boost = if (state.apAvoidingTerrain && activeTargetAlt > state.position.y + 15f) 0.18f else 0f
@@ -344,23 +411,37 @@ class FlightPhysicsEngine(
                         input.throttle = cmdThrottle
                     }
                 } else {
+                    if (apWasActive) {
+                        resetAutopilotState()
+                    }
                     state.apAvoidingTerrain = false
                     if (easyFlightMode && !state.onGround && !state.onWater) {
-                        // Auto-estabilización suave: al soltar el joystick las alas se nivelan y el cabeceo se estabiliza
-                        if (abs(input.roll) < 0.08f) {
-                            val levelCmd = (-state.rollDeg * 0.045f).coerceIn(-0.55f, 0.55f)
-                            cmdRoll = levelCmd
+                        val rollRateDegPerSec = -Math.toDegrees(state.angularVelocity.z.toDouble()).toFloat()
+                        val pitchRateDegPerSec = Math.toDegrees(state.angularVelocity.x.toDouble()).toFloat()
+
+                        // Yugo giratorio: giro coordinado (alabeo ±28° + timón acoplado + compensación de sustentación)
+                        val targetBankDeg = if (abs(input.roll) < 0.06f) 0f else (input.roll.coerceIn(-1f, 1f) * 28f)
+                        cmdRoll = (0.055f * (targetBankDeg - state.rollDeg) - 0.12f * rollRateDegPerSec).coerceIn(-0.75f, 0.75f)
+                        if (abs(input.yaw) < 0.06f) {
+                            val bankNorm = (state.rollDeg / 28f).coerceIn(-1f, 1f)
+                            val rollInputCoupling = if (abs(input.roll) >= 0.06f) input.roll.coerceIn(-1f, 1f) * 0.10f else 0f
+                            cmdYaw = (cmdRoll * 0.24f + bankNorm * 0.06f + rollInputCoupling +
+                                Math.toDegrees(state.angularVelocity.y.toDouble()).toFloat() * 0.006f)
+                                .coerceIn(-0.45f, 0.45f)
                         }
-                        if (abs(input.pitch) < 0.08f) {
-                            val targetPitch = if (state.stallWarning) -5f else 0.8f
-                            cmdPitch = ((targetPitch - state.pitchDeg) * 0.045f).coerceIn(-0.45f, 0.45f)
+
+                        // Botones verticales ▲/▼: cabeceo asistido (+10° / -9° seguro cerca del suelo) y auto-nivelado 0° al soltar
+                        val liftCompDeg = (kotlin.math.abs(state.rollDeg) / 28f).coerceIn(0f, 1f) * 2.2f
+                        val targetPitchDeg = when {
+                            state.stallWarning -> -4.0f
+                            input.pitch > 0.08f -> (input.pitch.coerceIn(0f, 1f) * 10.0f) + liftCompDeg
+                            input.pitch < -0.08f -> {
+                                val minSafePitch = if (state.altitudeAglM < 25f) 0f else -9.0f
+                                (input.pitch.coerceIn(-1f, 0f) * 9.0f).coerceAtLeast(minSafePitch)
+                            }
+                            else -> liftCompDeg
                         }
-                        // Auto-trim muy suave para mantener vuelo nivelado
-                        if (abs(input.pitch) < 0.08f && abs(state.verticalSpeedMs) > 0.6f && state.airspeedMs > spec.stallSpeedMs * 1.15f) {
-                            val trimDelta = (-state.verticalSpeedMs * 0.003f * dt).coerceIn(-0.08f * dt, 0.08f * dt)
-                            input.trimPitch = (input.trimPitch + trimDelta).coerceIn(-0.5f, 0.5f)
-                            state.trimPitch = input.trimPitch
-                        }
+                        cmdPitch = (0.065f * (targetPitchDeg - state.pitchDeg) - 0.14f * pitchRateDegPerSec).coerceIn(-0.65f, 0.65f)
                     }
                 }
             }

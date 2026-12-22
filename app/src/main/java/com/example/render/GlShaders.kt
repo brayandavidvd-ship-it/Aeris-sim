@@ -952,9 +952,12 @@ void main() {
         base = mix(vec3(0.05, 0.13, 0.27), vec3(0.52, 0.56, 0.62), frame);
         emissive += vec3(0.30, 0.42, 0.58) * pow(ndh, 32.0) * uDayFactor * 0.85;
     } else if (uKind > 6.5) {
-        // Carretera gris asfalto con línea central sutil
-        float centerLine = step(abs(vLocalPos.x), 0.32) * step(0.42, fract(vLocalPos.z * 0.08));
-        base = mix(vec3(0.17, 0.18, 0.20), vec3(0.84, 0.80, 0.62), centerLine * 0.85);
+        // Carretera asfalto mate continua sobre terreno + faldones oscuros de terraplén
+        float grain = fract(sin(dot(floor(vWorldPos.xz * 0.6), vec2(12.9898, 78.233))) * 43758.5453);
+        vec3 asphalt = vec3(0.165, 0.175, 0.195) + (grain - 0.5) * 0.025;
+        vec3 embankment = vec3(0.24, 0.23, 0.21);
+        float isTop = smoothstep(0.45, 0.72, abs(n.y));
+        base = mix(embankment, asphalt, isTop);
     }
 
     vec3 amb = mix(vec3(0.06, 0.09, 0.14), vec3(0.36, 0.46, 0.58), uDayFactor);

@@ -231,7 +231,7 @@ fun FighterHudOverlay(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .safeDrawingPadding()
-                .padding(start = 104.dp, bottom = 52.dp)
+                .padding(start = 104.dp, bottom = 12.dp)
         ) {
             Column(horizontalAlignment = Alignment.Start) {
                 Text(

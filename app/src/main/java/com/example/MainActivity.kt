@@ -62,7 +62,6 @@ import com.example.ui.screens.ActiveModeBanner
 import com.example.ui.screens.CrashDialog
 import com.example.ui.screens.DiscreteLandingToast
 import com.example.ui.screens.LandingDestinationSheet
-import com.example.ui.screens.LandingReportDialog
 import com.example.ui.screens.MainMenuOverlay
 import com.example.ui.screens.PauseDialog
 import com.example.ui.screens.ReplayControlBar
@@ -379,18 +378,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // Reporte de puntuación de aterrizaje manual (solo desafío / modo manual)
-                    val landingReport = modeState.landingReport
-                    if (landingReport != null && !inMenu && !replayActive && !telemetry.crashed && !telemetry.cinematicLandingCompleted) {
-                        LandingReportDialog(
-                            report = landingReport,
-                            onContinue = viewModel::dismissLandingReport,
-                            onRetry = {
-                                viewModel.dismissLandingReport()
-                                viewModel.resetFlight()
-                            }
-                        )
-                    }
+                    // Resumen de aterrizaje unificado: solo toast flotante discreto (~4.5 s) en todos los modos
 
                     // Diálogo M3 de pausa (Reanudar / Reiniciar vuelo / Volver al menú principal)
                     if (showPauseDialog && !inMenu) {

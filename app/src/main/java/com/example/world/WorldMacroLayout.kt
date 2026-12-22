@@ -125,6 +125,13 @@ class WorldMacroLayout private constructor() {
     lateinit var wakePos: FloatArray; private set
     lateinit var wakeRot: FloatArray; private set
 
+    // Malla continua de carreteras conformada al terreno (subdivisión adaptativa + faldones 1.8 m)
+    lateinit var roadRibbonVertices: FloatArray; private set
+    lateinit var roadRibbonIndices: IntArray; private set
+    var roadRibbonSpanCount = 0; private set
+    var roadRibbonMaxDepthUsed = 0; private set
+    var roadRibbonSkirtQuadCount = 0; private set
+
     // Conteos de verificación
     val spatialGrid = HashMap<SpatialCellKey, Int>(128)
     var cityCount = 0; private set
@@ -141,6 +148,36 @@ class WorldMacroLayout private constructor() {
     companion object {
         const val CELL_SIZE_M = 1500f
         const val SEED = 428173
+        const val ROAD_BASE_STEP_M = 28.0f
+        const val ROAD_SUBDIV_TOLERANCE_M = 0.35f
+        const val ROAD_MAX_SUBDIV_DEPTH = 3
+        const val ROAD_SURFACE_OFFSET_M = 0.48f
+        const val ROAD_SKIRT_DEPTH_M = 1.8f
+        const val ROAD_HALF_WIDTH_M = 5.5f
+
+        /** Subdivisión adaptativa recursiva de un tramo de carretera usando una función de altura. */
+        fun subdivideSpan(
+            ax: Float, ay: Float, az: Float,
+            bx: Float, by: Float, bz: Float,
+            depth: Int,
+            heightFn: (Float, Float) -> Float,
+            outPoints: MutableList<FloatArray>,
+            onDepthUsed: (Int) -> Unit = {}
+        ) {
+            onDepthUsed(depth)
+            if (depth < ROAD_MAX_SUBDIV_DEPTH) {
+                val mx = (ax + bx) * 0.5f
+                val mz = (az + bz) * 0.5f
+                val my = heightFn(mx, mz)
+                val linearMid = (ay + by) * 0.5f
+                if (abs(my - linearMid) > ROAD_SUBDIV_TOLERANCE_M) {
+                    subdivideSpan(ax, ay, az, mx, my, mz, depth + 1, heightFn, outPoints, onDepthUsed)
+                    subdivideSpan(mx, my, mz, bx, by, bz, depth + 1, heightFn, outPoints, onDepthUsed)
+                    return
+                }
+            }
+            outPoints.add(floatArrayOf(bx, by, bz))
+        }
 
         @Volatile private var cached: WorldMacroLayout? = null
 
@@ -337,6 +374,43 @@ class WorldMacroLayout private constructor() {
 
         val edges = buildMstPlusExtras(graphNodes)
         val segList = ArrayList<RoadSegment>(512)
+        val rbVerts = ArrayList<Float>(16384)
+        val rbInds = ArrayList<Int>(16384)
+        var spanCount = 0
+        var skirtQuads = 0
+        var maxDepthUsed = 0
+
+        fun pushRbVertex(x: Float, y: Float, z: Float, nx: Float, ny: Float, nz: Float): Int {
+            val idx = rbVerts.size / 6
+            rbVerts.add(x); rbVerts.add(y); rbVerts.add(z)
+            rbVerts.add(nx); rbVerts.add(ny); rbVerts.add(nz)
+            return idx
+        }
+
+        fun addRbQuad(
+            x1: Float, y1: Float, z1: Float,
+            x2: Float, y2: Float, z2: Float,
+            x3: Float, y3: Float, z3: Float,
+            x4: Float, y4: Float, z4: Float
+        ) {
+            val ux = x2 - x1; val uy = y2 - y1; val uz = z2 - z1
+            val vx = x3 - x1; val vy = y3 - y1; val vz = z3 - z1
+            var nx = uy * vz - uz * vy
+            var ny = uz * vx - ux * vz
+            var nz = ux * vy - uy * vx
+            val len = sqrt(nx * nx + ny * ny + nz * nz)
+            if (len > 1e-6f) { nx /= len; ny /= len; nz /= len } else { ny = 1f }
+            val i0 = pushRbVertex(x1, y1, z1, nx, ny, nz)
+            val i1 = pushRbVertex(x2, y2, z2, nx, ny, nz)
+            val i2 = pushRbVertex(x3, y3, z3, nx, ny, nz)
+            val i3 = pushRbVertex(x4, y4, z4, nx, ny, nz)
+            rbInds.add(i0); rbInds.add(i1); rbInds.add(i2)
+            rbInds.add(i0); rbInds.add(i2); rbInds.add(i3)
+        }
+
+        val heightFn: (Float, Float) -> Float = { x, z -> WorldTerrainSampler.getHeight(x, z) }
+        val spanPts = ArrayList<FloatArray>(512)
+
         for ((aIdx, bIdx) in edges) {
             val (ax, az) = graphNodes[aIdx]
             val (bx, bz) = graphNodes[bIdx]
@@ -345,31 +419,110 @@ class WorldMacroLayout private constructor() {
             val dist = hypot(dx, dz)
             if (dist < 120f) continue
             val yaw = atan2(dx, dz)
-            val steps = (dist / 220f).toInt().coerceIn(2, 24)
-            val segLen = dist / steps
-            for (i in 0 until steps) {
-                val t = (i + 0.5f) / steps
+            val fwdX = dx / dist
+            val fwdZ = dz / dist
+            // Vector derecho horizontal perpendicular a fwd: (fwdX, fwdZ) x (+Y) = (-fwdZ, fwdX)
+            val rightX = -fwdZ
+            val rightZ = fwdX
+
+            // Segmentos lógicos y tráfico vehicular (se mantienen para minimapa y autos instanciados)
+            val carSteps = (dist / 220f).toInt().coerceIn(2, 24)
+            val carSegLen = dist / carSteps
+            for (i in 0 until carSteps) {
+                val t = (i + 0.5f) / carSteps
                 val sx = ax + dx * t
                 val sz = az + dz * t
                 val sy = WorldTerrainSampler.getHeight(sx, sz)
                 if (sy < WorldTerrainSampler.SEA_LEVEL + 1.0f) continue
                 if (WorldAirfields.findRunwayUnder(sx, sz) != null) continue
-                val rSeg = RoadSegment(sx, sy + 0.25f, sz, yaw, segLen + 14f, 11f)
+                val rSeg = RoadSegment(sx, sy + ROAD_SURFACE_OFFSET_M, sz, yaw, carSegLen + 14f, ROAD_HALF_WIDTH_M * 2f)
                 segList.add(rSeg)
                 push(rdP, rdR, rSeg.x, rSeg.y, rSeg.z, rSeg.lengthM / 200f, yaw, 0f, 1f, 0.5f)
-                // Vehículos terrestres instanciados sobre tramos (< 3.5 km en shader)
                 if (i % 2 == 0) {
                     s += 11
                     val lane = if (hash(s) > 0.5f) 2.5f else -2.5f
                     val perpX = cos(yaw)
                     val perpZ = -sin(yaw)
                     val spd = 0.08f + hash(s + 1) * 0.14f
-                    push(cP, cR, sx + perpX * lane, sy + 0.55f, sz + perpZ * lane, 1f, yaw, spd, 1f, hash(s + 2))
+                    push(cP, cR, sx + perpX * lane, sy + ROAD_SURFACE_OFFSET_M + 0.25f, sz + perpZ * lane, 1f, yaw, spd, 1f, hash(s + 2))
                 }
+            }
+
+            // Cinta continua adaptativa (paso base <= 28 m, subdivisión recursiva profundidad 3 si delta > 0.35 m)
+            val baseSteps = max(1, kotlin.math.ceil(dist / ROAD_BASE_STEP_M).toInt())
+            spanPts.clear()
+            var px0 = ax
+            var pz0 = az
+            var py0 = heightFn(px0, pz0)
+            spanPts.add(floatArrayOf(px0, py0, pz0))
+            for (stepIdx in 1..baseSteps) {
+                val t = stepIdx.toFloat() / baseSteps.toFloat()
+                val px1 = ax + dx * t
+                val pz1 = az + dz * t
+                val py1 = heightFn(px1, pz1)
+                subdivideSpan(px0, py0, pz0, px1, py1, pz1, 0, heightFn, spanPts) { d ->
+                    if (d > maxDepthUsed) maxDepthUsed = d
+                }
+                px0 = px1; py0 = py1; pz0 = pz1
+            }
+
+            var prevValid = false
+            var p0Lx = 0f; var p0Ly = 0f; var p0Lz = 0f
+            var p0Rx = 0f; var p0Ry = 0f; var p0Rz = 0f
+
+            for (pt in spanPts) {
+                val cx = pt[0]
+                val cy = pt[1]
+                val cz = pt[2]
+                val onLand = cy >= WorldTerrainSampler.SEA_LEVEL + 0.8f && WorldAirfields.findRunwayUnder(cx, cz) == null
+                if (!onLand) {
+                    prevValid = false
+                    continue
+                }
+                val lx = cx - rightX * ROAD_HALF_WIDTH_M
+                val lz = cz - rightZ * ROAD_HALF_WIDTH_M
+                val rx = cx + rightX * ROAD_HALF_WIDTH_M
+                val rz = cz + rightZ * ROAD_HALF_WIDTH_M
+                val ly = max(cy, heightFn(lx, lz)) + ROAD_SURFACE_OFFSET_M
+                val ry = max(cy, heightFn(rx, rz)) + ROAD_SURFACE_OFFSET_M
+
+                if (prevValid) {
+                    // Superficie superior de asfalto CCW (+Y)
+                    addRbQuad(
+                        p0Lx, p0Ly, p0Lz,
+                        p0Rx, p0Ry, p0Rz,
+                        rx, ry, rz,
+                        lx, ly, lz
+                    )
+                    // Faldón izquierdo (-right outward, 1.8 m hacia abajo)
+                    addRbQuad(
+                        p0Lx, p0Ly, p0Lz,
+                        lx, ly, lz,
+                        lx, ly - ROAD_SKIRT_DEPTH_M, lz,
+                        p0Lx, p0Ly - ROAD_SKIRT_DEPTH_M, p0Lz
+                    )
+                    // Faldón derecho (+right outward, 1.8 m hacia abajo)
+                    addRbQuad(
+                        p0Rx, p0Ry, p0Rz,
+                        p0Rx, p0Ry - ROAD_SKIRT_DEPTH_M, p0Rz,
+                        rx, ry - ROAD_SKIRT_DEPTH_M, rz,
+                        rx, ry, rz
+                    )
+                    spanCount++
+                    skirtQuads += 2
+                }
+                p0Lx = lx; p0Ly = ly; p0Lz = lz
+                p0Rx = rx; p0Ry = ry; p0Rz = rz
+                prevValid = true
             }
         }
         roadSegments = segList
         totalRoadSegments = segList.size
+        roadRibbonVertices = rbVerts.toFloatArray()
+        roadRibbonIndices = rbInds.toIntArray()
+        roadRibbonSpanCount = spanCount
+        roadRibbonSkirtQuadCount = skirtQuads
+        roadRibbonMaxDepthUsed = maxDepthUsed
 
         // 7. Parques solares (200–500 m de extensión por parque)
         for ((scx, scz) in solarFarmCenters) {

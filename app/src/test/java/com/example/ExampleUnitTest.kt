@@ -791,6 +791,197 @@ class ExampleUnitTest {
         assertTrue("Expected solar panels > 0", layout.totalSolarPanels > 0)
         assertTrue("Expected wind turbines > 0", layout.totalWindTurbines > 0)
     }
+
+    @Test
+    fun autoTakeoffGateSnapAndMountainAvoidanceWorkStrictly() {
+        // 1. Gate estricto: AGL < 10.0 m Y distancia <= 1800.0 m
+        assertTrue(com.example.physics.CinematicTakeoffController.isTakeoffAllowed(1.5f, 0.0))
+        assertTrue(com.example.physics.CinematicTakeoffController.isTakeoffAllowed(9.9f, 1800.0))
+        assertTrue(!com.example.physics.CinematicTakeoffController.isTakeoffAllowed(10.0f, 100.0))
+        assertTrue(!com.example.physics.CinematicTakeoffController.isTakeoffAllowed(1.0f, 1800.1))
+        assertTrue(!com.example.physics.CinematicTakeoffController.isTakeoffAllowed(0.5f, 6500.0))
+
+        // 2. Snap determinista a cabecera (+25 m adentro) antes del frame 0
+        val af = WorldAirfields.costaSur
+        val spec = AircraftCatalog.cessna
+        val state = FlightState().apply {
+            setAbsolutePosition(af.centerX + 300.0, af.elevationM + 40.0, af.centerZ - 400.0)
+            velocity.set(22f, 5f, -15f)
+            angularVelocity.set(0.3f, -0.4f, 0.2f)
+            parkingBrake = true
+            throttle = 0.85f
+            flaps = 0f
+            gearPosition = 0f
+            gearTarget = 0f
+            pitchDeg = 12f
+            rollDeg = -18f
+        }
+        val ctrl = com.example.physics.CinematicTakeoffController()
+        ctrl.start(state, af, spec)
+
+        val expectedThrX = af.centerX.toDouble() - af.forwardX.toDouble() * (af.lengthM.toDouble() * 0.5)
+        val expectedThrZ = af.centerZ.toDouble() - af.forwardZ.toDouble() * (af.lengthM.toDouble() * 0.5)
+        val expectedX = expectedThrX + af.forwardX.toDouble() * 25.0
+        val expectedZ = expectedThrZ + af.forwardZ.toDouble() * 25.0
+
+        assertEquals(expectedX, state.absPosX, 0.05)
+        assertEquals(expectedZ, state.absPosZ, 0.05)
+        assertEquals(af.elevationM.toDouble() + spec.gearHeightM.toDouble(), state.absPosY, 0.05)
+        assertEquals(af.headingDeg, state.headingDeg, 0.01f)
+        assertEquals(0f, state.pitchDeg, 0.01f)
+        assertEquals(0f, state.rollDeg, 0.01f)
+        assertEquals(0f, state.velocity.length(), 0.001f)
+        assertEquals(0f, state.angularVelocity.length(), 0.001f)
+        assertTrue(!state.parkingBrake)
+        assertEquals(0f, state.throttle, 0.001f)
+        assertEquals(1f, state.gearPosition, 0.001f)
+        assertEquals(0.5f, state.flaps, 0.001f)
+
+        // 3. Evasión de montañas: safeClimbAltM >= elevación + 150 m y ángulo 8°..15°
+        val safeAlt = com.example.physics.CinematicTakeoffController.computeSafeClimbAltitudeM(af)
+        assertTrue("Expected safeAlt ($safeAlt) >= elevation + 150", safeAlt >= af.elevationM.toDouble() + 150.0)
+        assertTrue("Expected climbAngleDeg (${ctrl.climbAngleDeg}) in 8..15", ctrl.climbAngleDeg in 8.0f..15.0f)
+        val fighterAngle = com.example.physics.CinematicTakeoffController.computeClimbAngleDeg(AircraftCatalog.fighter)
+        assertTrue("Fighter climb angle ($fighterAngle) should exceed Cessna (${ctrl.climbAngleDeg})", fighterAngle >= ctrl.climbAngleDeg)
+
+        // Avanzar toda la cinemática y confirmar que termina por encima de safeAlt
+        var done = false
+        for (i in 0 until 120 * 24) {
+            if (ctrl.step(state, 1f / 120f)) {
+                done = true
+                break
+            }
+        }
+        assertTrue("Takeoff cinematic should complete within 24 s", done)
+        assertTrue("Final altitude (${state.absPosY}) must be >= safeAlt ($safeAlt)", state.absPosY >= safeAlt - 0.1)
+        assertTrue(!state.cinematicTakeoffActive)
+    }
+
+    @Test
+    fun adaptiveRoadRibbonSubdividesTerrainAndBuildsSkirts() {
+        // Verificar subdivisión recursiva ante un pico en medio (delta > 0.35 m, prof. máx 3)
+        val ridgePts = ArrayList<FloatArray>()
+        var maxDepthSeen = 0
+        val ridgeHeight: (Float, Float) -> Float = { x, _ ->
+            if (kotlin.math.abs(x - 14f) < 6f) 8.0f else 0.0f
+        }
+        com.example.world.WorldMacroLayout.subdivideSpan(
+            0f, 0f, 0f,
+            28f, 0f, 0f,
+            0, ridgeHeight, ridgePts
+        ) { d -> if (d > maxDepthSeen) maxDepthSeen = d }
+        assertTrue("Expected adaptive subdivision over steep ridge, got ${ridgePts.size} pts", ridgePts.size > 1)
+        assertTrue("Expected depth <= 3, got $maxDepthSeen", maxDepthSeen in 1..3)
+
+        // Verificar terreno plano: NO subdivide innecesariamente
+        val flatPts = ArrayList<FloatArray>()
+        com.example.world.WorldMacroLayout.subdivideSpan(
+            0f, 10f, 0f,
+            28f, 10f, 0f,
+            0, { _, _ -> 10f }, flatPts
+        )
+        assertEquals(1, flatPts.size)
+
+        // Verificar malla real generada por WorldMacroLayout
+        val layout = com.example.world.WorldMacroLayout.getOrBuild()
+        println(
+            "ROAD_RIBBON_REPORT SPANS=${layout.roadRibbonSpanCount} SKIRT_QUADS=${layout.roadRibbonSkirtQuadCount} " +
+                "MAX_DEPTH=${layout.roadRibbonMaxDepthUsed} VERTS=${layout.roadRibbonVertices.size / 6} " +
+                "TRIS=${layout.roadRibbonIndices.size / 3}"
+        )
+        assertTrue("Expected road ribbon spans > 0", layout.roadRibbonSpanCount > 0)
+        assertEquals("Each span must have 2 downward side skirts (left + right)", layout.roadRibbonSpanCount * 2, layout.roadRibbonSkirtQuadCount)
+        assertTrue("Expected max subdivision depth <= 3", layout.roadRibbonMaxDepthUsed <= 3)
+        assertTrue("Expected road ribbon vertex buffer non-empty", layout.roadRibbonVertices.isNotEmpty())
+        assertTrue("Expected road ribbon index buffer non-empty", layout.roadRibbonIndices.isNotEmpty())
+    }
+
+    @Test
+    fun autopilotPdStabilizesWithoutWobbleAndHoldsTerrainHysteresis() {
+        val physics = FlightPhysicsEngine(AircraftCatalog.cessna).apply {
+            easyFlightMode = true
+        }
+        assertEquals(1.5f, physics.apRampDurationSec, 0.001f)
+        assertEquals(3.0f, physics.apTerrainHysteresisSec, 0.001f)
+
+        val state = FlightState()
+        val input = ControlInput().apply { throttle = 0.7f }
+        val weather = WeatherState()
+        val af = WorldAirfields.costaSur
+        physics.resetOnAirfield(state, af, startAirborne = true)
+        state.autopilotEnabled = true
+        state.autopilotAltHold = true
+        state.apTargetAltM = 450f
+        state.apTargetHeadingDeg = wrapAngleForTest(af.headingDeg + 45f)
+        state.apTargetSpeedMs = AircraftCatalog.cessna.cruiseSpeedMs
+
+        val dt = 1f / 120f
+        var maxBankObserved = 0f
+        var maxPitchObserved = 0f
+        var bankSignFlipsAfterSettle = 0
+        var prevRollSign = 0
+        for (i in 0 until 120 * 14) {
+            physics.step(state, input, weather, dt)
+            maxBankObserved = kotlin.math.max(maxBankObserved, kotlin.math.abs(state.rollDeg))
+            maxPitchObserved = kotlin.math.max(maxPitchObserved, kotlin.math.abs(state.pitchDeg))
+            if (i > 120 * 8 && kotlin.math.abs(state.rollDeg) > 3.0f) {
+                val s = if (state.rollDeg > 0f) 1 else -1
+                if (prevRollSign != 0 && s != prevRollSign) bankSignFlipsAfterSettle++
+                prevRollSign = s
+            }
+        }
+        assertTrue("Expected PA bank kept within ~±30° (got $maxBankObserved°)", maxBankObserved <= 32f)
+        assertTrue("Expected PA pitch smooth (got $maxPitchObserved°)", maxPitchObserved <= 20f)
+        assertTrue("Expected damped convergence without oscillation (flips=$bankSignFlipsAfterSettle)", bankSignFlipsAfterSettle <= 1)
+    }
+
+    @Test
+    fun easyModeYokeCoordinatedTurnAndVerticalPitchRespectGroundSafety() {
+        val physics = FlightPhysicsEngine(AircraftCatalog.cessna).apply {
+            easyFlightMode = true
+        }
+        val state = FlightState()
+        val input = ControlInput().apply { throttle = 0.75f }
+        val weather = WeatherState()
+        val af = WorldAirfields.costaSur
+
+        // 1. Giro coordinado con yugo derecho (+1f)
+        physics.resetOnAirfield(state, af, startAirborne = true)
+        input.touchRoll = 1.0f
+        input.touchPitch = 0f
+        input.mergeAxes()
+        for (i in 0 until 120 * 2) {
+            physics.step(state, input, weather, 1f / 120f)
+        }
+        assertTrue("Expected positive right bank <= 32° (got ${state.rollDeg})", state.rollDeg in 6f..34f)
+        assertTrue("Expected coupled rudder in coordinated turn (got ${state.rudder})", state.rudder > 0f)
+
+        // 2. Soltar yugo -> auto-nivelado suave hacia 0°
+        input.touchRoll = 0f
+        input.mergeAxes()
+        for (i in 0 until 120 * 4) {
+            physics.step(state, input, weather, 1f / 120f)
+        }
+        assertTrue("Expected wings to level smoothly on yoke release (got ${state.rollDeg}°)", kotlin.math.abs(state.rollDeg) < 6f)
+
+        // 3. Botón ▼ cerca del suelo (<25 m AGL) no debe clavar el morro hacia abajo
+        state.setAbsolutePosition(af.centerX.toDouble(), (af.elevationM + 14f).toDouble(), af.centerZ.toDouble())
+        state.altitudeAglM = 14f
+        state.pitchDeg = 0f
+        state.orientation.setFromEulerYXZ(-af.headingRad, 0f, 0f)
+        state.angularVelocity.set(0f, 0f, 0f)
+        state.elevator = 0f
+        input.touchPitch = -1.0f
+        input.mergeAxes()
+        physics.step(state, input, weather, 1f / 120f)
+        assertTrue("Expected ground-safe pitch command >= -0.05 near ground (got ${state.elevator})", state.elevator >= -0.05f)
+    }
+
+    private fun wrapAngleForTest(deg: Float): Float {
+        var a = deg % 360f
+        if (a < 0f) a += 360f
+        return a
+    }
 }
 
 

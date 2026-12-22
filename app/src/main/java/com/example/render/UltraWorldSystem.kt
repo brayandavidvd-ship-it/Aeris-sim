@@ -237,7 +237,20 @@ class UltraWorldSystem {
         midRiseBatch = uploadBatchIfAny(createMidRiseMesh(), l.midRisePos, l.midRiseRot)
         skyscraperABatch = uploadBatchIfAny(createSkyscraperAMesh(), l.skyscraperAPos, l.skyscraperARot)
         skyscraperBBatch = uploadBatchIfAny(createSkyscraperBMesh(), l.skyscraperBPos, l.skyscraperBRot)
-        roadBatch = uploadBatchIfAny(createRoadStripMesh(), l.roadPos, l.roadRot)
+        val roadMesh = if (l.roadRibbonIndices.isNotEmpty()) {
+            IndexedMesh(l.roadRibbonVertices, l.roadRibbonIndices)
+        } else {
+            createRoadStripMesh()
+        }
+        roadBatch = if (l.roadRibbonIndices.isNotEmpty()) {
+            uploadBatchIfAny(
+                roadMesh,
+                floatArrayOf(0f, 0f, 0f, 1f),
+                floatArrayOf(0f, 0f, 1f, 0.5f)
+            )
+        } else {
+            uploadBatchIfAny(roadMesh, l.roadPos, l.roadRot)
+        }
         carBatch = uploadBatchIfAny(createCarMesh(), l.carPos, l.carRot)
         solarBatch = uploadBatchIfAny(createSolarBankMesh(), l.solarPos, l.solarRot)
         windTowerBatch = uploadBatchIfAny(createWindTowerMesh(), l.windTowerPos, l.windTowerRot)
@@ -272,15 +285,15 @@ class UltraWorldSystem {
 
         var draws = 0
 
-        // 1. Carreteras MST + aristas extra con polygonOffset (evita z-fighting)
+        // 1. Carreteras MST adaptativas con faldones 1.8 m y polygonOffset encapsulado (evita z-fighting)
         roadBatch?.let {
             GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
             GLES30.glPolygonOffset(-2.0f, -2.0f)
-            GLES30.glUniform1f(shader.uniform("uMaxDist"), 13500f)
+            GLES30.glUniform1f(shader.uniform("uMaxDist"), 120000f)
             GLES30.glUniform1f(shader.uniform("uSpinMode"), 0f)
             GLES30.glUniform1f(shader.uniform("uKind"), 7f)
             GLES30.glUniform4f(shader.uniform("uBaseColor"), 0.17f, 0.18f, 0.20f, 1f)
-            GLES30.glUniform4f(shader.uniform("uAltColor"), 0.21f, 0.22f, 0.24f, 1f)
+            GLES30.glUniform4f(shader.uniform("uAltColor"), 0.22f, 0.23f, 0.26f, 1f)
             drawBatch(it); draws++
             GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
         }

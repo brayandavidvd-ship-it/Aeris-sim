@@ -270,6 +270,7 @@ data class TelemetryUiState(
     val nextAirfieldName: String = "Sierra Norte",
     val nextAirfieldDistKm: Float = 8.0f,
     val nearestAirfieldDistKm: Float = 0.0f,
+    val nearestAirfieldDistM: Double = 0.0,
     val combatActive: Boolean = false,
     val combatKills: Int = 0,
     val combatScore: Int = 0,
