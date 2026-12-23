@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Pause
@@ -351,115 +352,7 @@ fun FlightControlsOverlay(
             }
         }
 
-        // ─── MENÚ CONTROLES MODO FÁCIL: BAJO BARRA SUPERIOR IZQUIERDA (sin cubrir velocidad ni fuselaje) ───
-        if (easyFlightMode) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = 52.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.Start
-            ) {
-                HudGlassSurface(
-                    shape = RoundedCornerShape(50),
-                    tintAlpha = if (controlsExpanded) 0.62f else 0.50f,
-                    borderColor = if (controlsExpanded) AvionicsBlue.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(50))
-                        .clickable { controlsExpanded = !controlsExpanded }
-                        .testTag("controls_toggle_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.Tune,
-                            contentDescription = "Controles de vuelo",
-                            tint = if (controlsExpanded) AvionicsBlue else TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Controles",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (controlsExpanded) AvionicsBlue else TextPrimary
-                        )
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = controlsExpanded,
-                    enter = fadeIn(tween(150)) + slideInVertically(
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
-                    ) { -it / 2 },
-                    exit = fadeOut(tween(110)) + slideOutVertically { -it / 2 }
-                ) {
-                    HudGlassSurface(
-                        shape = RoundedCornerShape(20.dp),
-                        tintAlpha = 0.66f,
-                        borderColor = AvionicsBlue.copy(alpha = 0.35f),
-                        modifier = Modifier.testTag("easy_controls_panel")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            HudGlassActionPill(
-                                label = if (telemetry.parkingBrake) "FRENO ON" else "FRENO",
-                                active = telemetry.parkingBrake,
-                                enabled = !controlsLocked,
-                                activeTint = Color(0xFF4F3B20),
-                                activeContent = WarningAmber,
-                                borderColor = if (telemetry.parkingBrake) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
-                                minHeightDp = 48,
-                                horizontalPaddingDp = 12,
-                                tag = "brakes_button",
-                                onClick = onToggleParkingBrake
-                            )
-                            HudGlassActionPill(
-                                label = "LUZ",
-                                active = telemetry.lightsOn,
-                                activeTint = Color(0xFF1E3E30),
-                                activeContent = AvionicsGreen,
-                                borderColor = if (telemetry.lightsOn) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
-                                minHeightDp = 48,
-                                horizontalPaddingDp = 12,
-                                tag = "lights_button",
-                                onClick = onToggleLights
-                            )
-                            HudGlassActionPill(
-                                label = "HUD",
-                                active = hudEnabled,
-                                activeTint = AvionicsBlueContainer,
-                                activeContent = TextPrimary,
-                                borderColor = if (hudEnabled) AvionicsBlue.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.14f),
-                                minHeightDp = 48,
-                                horizontalPaddingDp = 12,
-                                tag = "hud_toggle_button",
-                                onClick = onToggleHud
-                            )
-                            HudGlassActionPill(
-                                label = if (telemetry.gearDown) "TREN ▼" else "TREN ▲",
-                                active = telemetry.gearDown,
-                                enabled = !controlsLocked,
-                                activeTint = Color(0xFF1F3E31),
-                                activeContent = AvionicsGreen,
-                                borderColor = if (telemetry.gearDown) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
-                                minHeightDp = 48,
-                                horizontalPaddingDp = 12,
-                                tag = "gear_button",
-                                onClick = onToggleGear
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // ─── COLUMNA IZQUIERDA SOBRE GAS: [PA], [1x], [ATERRIZAR] (y [Controles] en Realista) ──
+        // ─── COLUMNA IZQUIERDA UNIFICADA: [Controles], [PA/PA ALT], [1x], [ATERRIZAR] + GAS/PANEL ──
         val apLabel = when {
             telemetry.autopilotEnabled && telemetry.autopilotAltHold -> "PA ALT"
             telemetry.autopilotEnabled -> "PA HDG"
@@ -475,96 +368,173 @@ fun FlightControlsOverlay(
         val showAutoLandButton = !telemetry.combatActive &&
             ((!onSurface && telemetry.altitudeAglM >= 10.0f) || isLandingAssist)
 
-        Column(
+        Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(bottom = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.Start
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!easyFlightMode) {
-                // Modo Realista: conserva menú completo con FLAP / TRIM / TR- / TR+ / LUZ / HUD / FRENO / TREN
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Única columna fija para evitar saltos o superposición al cambiar PA ↔ PA ALT
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.Start
+            ) {
+                HudGlassSurface(
+                    shape = RoundedCornerShape(50),
+                    tintAlpha = if (controlsExpanded) 0.62f else 0.50f,
+                    borderColor = if (controlsExpanded) AvionicsBlue.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .height(44.dp)
+                        .widthIn(min = 88.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { controlsExpanded = !controlsExpanded }
+                        .testTag("controls_toggle_button")
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalAlignment = Alignment.Start
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        Icon(
+                            Icons.Outlined.Tune,
+                            contentDescription = "Controles de vuelo",
+                            tint = if (controlsExpanded) AvionicsBlue else TextPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Controles",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (controlsExpanded) AvionicsBlue else TextPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                HudGlassActionPill(
+                    label = apLabel,
+                    active = telemetry.autopilotEnabled,
+                    activeTint = AvionicsBlueContainer,
+                    activeContent = TextPrimary,
+                    borderColor = if (telemetry.autopilotEnabled) AvionicsBlue.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.16f),
+                    minHeightDp = 44,
+                    horizontalPaddingDp = 10,
+                    tag = "autopilot_button",
+                    modifier = Modifier
+                        .height(44.dp)
+                        .widthIn(min = 72.dp, max = 88.dp),
+                    onClick = onToggleAutopilot
+                )
+
+                HudGlassActionPill(
+                    label = "${timeScale}x",
+                    active = controlsLocked,
+                    activeTint = Color(0xFF4F3B20),
+                    activeContent = WarningAmber,
+                    borderColor = if (controlsLocked) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
+                    minHeightDp = 44,
+                    horizontalPaddingDp = 10,
+                    tag = "time_scale_button",
+                    modifier = Modifier
+                        .height(44.dp)
+                        .widthIn(min = 56.dp, max = 88.dp),
+                    onClick = onCycleTimeScale
+                )
+
+                if (showAutoLandButton) {
+                    HudGlassActionPill(
+                        label = if (isLandingAssist) "CANCELAR" else "ATERRIZAR",
+                        active = isLandingAssist,
+                        activeTint = Color(0xFF1F3E31),
+                        activeContent = AvionicsGreen,
+                        borderColor = if (isLandingAssist) AvionicsGreen.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f),
+                        minHeightDp = 44,
+                        horizontalPaddingDp = 10,
+                        tag = "auto_land_button",
+                        modifier = Modifier
+                            .height(44.dp)
+                            .widthIn(min = 84.dp),
+                        onClick = onAutoLanding
+                    )
+                }
+            }
+
+            // Panel desplegable (sin tapar botones) + palanca GAS y botones secundarios
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.Start
+            ) {
+                AnimatedVisibility(
+                    visible = controlsExpanded,
+                    enter = fadeIn(tween(150)) + expandHorizontally(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
+                    exit = fadeOut(tween(110)) + shrinkHorizontally(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
+                ) {
+                    if (easyFlightMode) {
                         HudGlassSurface(
-                            shape = RoundedCornerShape(50),
-                            tintAlpha = if (controlsExpanded) 0.62f else 0.50f,
-                            borderColor = if (controlsExpanded) AvionicsBlue.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(50))
-                                .clickable { controlsExpanded = !controlsExpanded }
-                                .testTag("controls_toggle_button")
+                            shape = RoundedCornerShape(20.dp),
+                            tintAlpha = 0.66f,
+                            borderColor = AvionicsBlue.copy(alpha = 0.35f),
+                            modifier = Modifier.testTag("easy_controls_panel")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Outlined.Tune,
-                                    contentDescription = "Controles de vuelo",
-                                    tint = if (controlsExpanded) AvionicsBlue else TextPrimary,
-                                    modifier = Modifier.size(18.dp)
+                                HudGlassActionPill(
+                                    label = if (telemetry.parkingBrake) "FRENO ON" else "FRENO",
+                                    active = telemetry.parkingBrake,
+                                    enabled = !controlsLocked,
+                                    activeTint = Color(0xFF4F3B20),
+                                    activeContent = WarningAmber,
+                                    borderColor = if (telemetry.parkingBrake) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 44,
+                                    horizontalPaddingDp = 12,
+                                    tag = "brakes_button",
+                                    modifier = Modifier.height(44.dp),
+                                    onClick = onToggleParkingBrake
                                 )
-                                Text(
-                                    text = "Controles",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (controlsExpanded) AvionicsBlue else TextPrimary
+                                HudGlassActionPill(
+                                    label = "LUZ",
+                                    active = telemetry.lightsOn,
+                                    activeTint = Color(0xFF1E3E30),
+                                    activeContent = AvionicsGreen,
+                                    borderColor = if (telemetry.lightsOn) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 44,
+                                    horizontalPaddingDp = 12,
+                                    tag = "lights_button",
+                                    modifier = Modifier.height(44.dp),
+                                    onClick = onToggleLights
+                                )
+                                HudGlassActionPill(
+                                    label = "HUD",
+                                    active = hudEnabled,
+                                    activeTint = AvionicsBlueContainer,
+                                    activeContent = TextPrimary,
+                                    borderColor = if (hudEnabled) AvionicsBlue.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 44,
+                                    horizontalPaddingDp = 12,
+                                    tag = "hud_toggle_button",
+                                    modifier = Modifier.height(44.dp),
+                                    onClick = onToggleHud
+                                )
+                                HudGlassActionPill(
+                                    label = if (telemetry.gearDown) "TREN ▼" else "TREN ▲",
+                                    active = telemetry.gearDown,
+                                    enabled = !controlsLocked,
+                                    activeTint = Color(0xFF1F3E31),
+                                    activeContent = AvionicsGreen,
+                                    borderColor = if (telemetry.gearDown) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
+                                    minHeightDp = 44,
+                                    horizontalPaddingDp = 12,
+                                    tag = "gear_button",
+                                    modifier = Modifier.height(44.dp),
+                                    onClick = onToggleGear
                                 )
                             }
                         }
-
-                        HudGlassActionPill(
-                            label = apLabel,
-                            active = telemetry.autopilotEnabled,
-                            activeTint = AvionicsBlueContainer,
-                            activeContent = TextPrimary,
-                            borderColor = if (telemetry.autopilotEnabled) AvionicsBlue.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.16f),
-                            minHeightDp = 48,
-                            horizontalPaddingDp = 14,
-                            tag = "autopilot_button",
-                            onClick = onToggleAutopilot
-                        )
-
-                        HudGlassActionPill(
-                            label = "${timeScale}x",
-                            active = controlsLocked,
-                            activeTint = Color(0xFF4F3B20),
-                            activeContent = WarningAmber,
-                            borderColor = if (controlsLocked) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
-                            minHeightDp = 48,
-                            horizontalPaddingDp = 14,
-                            tag = "time_scale_button",
-                            onClick = onCycleTimeScale
-                        )
-
-                        if (showAutoLandButton) {
-                            HudGlassActionPill(
-                                label = if (isLandingAssist) "CANCELAR" else "ATERRIZAR",
-                                active = isLandingAssist,
-                                activeTint = Color(0xFF1F3E31),
-                                activeContent = AvionicsGreen,
-                                borderColor = if (isLandingAssist) AvionicsGreen.copy(alpha = 0.60f) else Color.White.copy(alpha = 0.20f),
-                                minHeightDp = 48,
-                                horizontalPaddingDp = 14,
-                                tag = "auto_land_button",
-                                onClick = onAutoLanding
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = controlsExpanded,
-                        enter = fadeIn(tween(150)) + expandHorizontally(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
-                        exit = fadeOut(tween(110)) + shrinkHorizontally(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium))
-                    ) {
+                    } else {
                         HudGlassSurface(
                             shape = RoundedCornerShape(20.dp),
                             tintAlpha = 0.62f,
@@ -583,9 +553,10 @@ fun FlightControlsOverlay(
                                         activeTint = AvionicsBlueContainer,
                                         activeContent = TextPrimary,
                                         borderColor = if (telemetry.flaps > 0.1f) AvionicsBlue.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
-                                        minHeightDp = 48,
+                                        minHeightDp = 44,
                                         horizontalPaddingDp = 12,
                                         tag = "flaps_button",
+                                        modifier = Modifier.height(44.dp),
                                         onClick = onCycleFlaps
                                     )
                                     HudGlassActionPill(
@@ -595,9 +566,10 @@ fun FlightControlsOverlay(
                                         activeTint = Color(0xFF1F3E31),
                                         activeContent = AvionicsGreen,
                                         borderColor = if (telemetry.gearDown) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
-                                        minHeightDp = 48,
+                                        minHeightDp = 44,
                                         horizontalPaddingDp = 12,
                                         tag = "gear_button",
+                                        modifier = Modifier.height(44.dp),
                                         onClick = onToggleGear
                                     )
                                     HudGlassActionPill(
@@ -607,9 +579,10 @@ fun FlightControlsOverlay(
                                         activeTint = Color(0xFF4F3B20),
                                         activeContent = WarningAmber,
                                         borderColor = if (telemetry.parkingBrake) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
-                                        minHeightDp = 48,
+                                        minHeightDp = 44,
                                         horizontalPaddingDp = 12,
                                         tag = "brakes_button",
+                                        modifier = Modifier.height(44.dp),
                                         onClick = onToggleParkingBrake
                                     )
                                 }
@@ -628,7 +601,7 @@ fun FlightControlsOverlay(
                                         tintAlpha = if (trimActive) 0.65f else 0.36f,
                                         tintColor = if (trimActive) AvionicsBlueContainer else CockpitDeep,
                                         modifier = Modifier
-                                            .heightIn(min = 48.dp)
+                                            .height(44.dp)
                                             .alpha(if (controlsLocked) 0.45f else 1f)
                                             .testTag("trim_chip")
                                             .pointerInput(controlsLocked) {
@@ -644,7 +617,9 @@ fun FlightControlsOverlay(
                                             Text(
                                                 text = trimLabel,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (trimActive) TextPrimary else TextSecondary
+                                                color = if (trimActive) TextPrimary else TextSecondary,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
@@ -666,9 +641,10 @@ fun FlightControlsOverlay(
                                         activeTint = Color(0xFF1E3E30),
                                         activeContent = AvionicsGreen,
                                         borderColor = if (telemetry.lightsOn) AvionicsGreen.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.14f),
-                                        minHeightDp = 48,
+                                        minHeightDp = 44,
                                         horizontalPaddingDp = 12,
                                         tag = "lights_button",
+                                        modifier = Modifier.height(44.dp),
                                         onClick = onToggleLights
                                     )
                                     HudGlassActionPill(
@@ -677,9 +653,10 @@ fun FlightControlsOverlay(
                                         activeTint = AvionicsBlueContainer,
                                         activeContent = TextPrimary,
                                         borderColor = if (hudEnabled) AvionicsBlue.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.14f),
-                                        minHeightDp = 48,
+                                        minHeightDp = 44,
                                         horizontalPaddingDp = 12,
                                         tag = "hud_toggle_button",
+                                        modifier = Modifier.height(44.dp),
                                         onClick = onToggleHud
                                     )
                                 }
@@ -687,96 +664,59 @@ fun FlightControlsOverlay(
                         }
                     }
                 }
-            } else {
-                // Modo Fácil: columna izquierda limpia [PA], [1x], [ATERRIZAR]
-                HudGlassActionPill(
-                    label = apLabel,
-                    active = telemetry.autopilotEnabled,
-                    activeTint = AvionicsBlueContainer,
-                    activeContent = TextPrimary,
-                    borderColor = if (telemetry.autopilotEnabled) AvionicsBlue.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.16f),
-                    minHeightDp = 48,
-                    horizontalPaddingDp = 14,
-                    tag = "autopilot_button",
-                    onClick = onToggleAutopilot
-                )
-                HudGlassActionPill(
-                    label = "${timeScale}x",
-                    active = controlsLocked,
-                    activeTint = Color(0xFF4F3B20),
-                    activeContent = WarningAmber,
-                    borderColor = if (controlsLocked) WarningAmber.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f),
-                    minHeightDp = 48,
-                    horizontalPaddingDp = 14,
-                    tag = "time_scale_button",
-                    onClick = onCycleTimeScale
-                )
-                if (showAutoLandButton) {
-                    HudGlassActionPill(
-                        label = if (isLandingAssist) "CANCELAR" else "ATERRIZAR",
-                        active = isLandingAssist,
-                        activeTint = Color(0xFF1F3E31),
-                        activeContent = AvionicsGreen,
-                        borderColor = if (isLandingAssist) AvionicsGreen.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f),
-                        minHeightDp = 48,
-                        horizontalPaddingDp = 14,
-                        tag = "auto_land_button",
-                        onClick = onAutoLanding
-                    )
-                }
-            }
 
-            // Controles inferiores izquierdos
-            if (easyFlightMode) {
-                Row(
-                    modifier = Modifier.alpha(if (controlsLocked) 0.42f else 1f),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    ThrottleLever3D(
-                        throttle = telemetry.throttle,
-                        enabled = !controlsLocked,
-                        onThrottleChange = onThrottleChange
-                    )
-                    VerticalPitchButtons(
-                        enabled = !controlsLocked,
-                        onPitchChange = { pitch ->
-                            easyPitch = pitch
-                            onJoystickChange(easyRoll, easyPitch)
-                        },
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier.alpha(if (controlsLocked) 0.42f else 1f),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ThrottleLever(
-                        throttle = telemetry.throttle,
-                        enabled = !controlsLocked,
-                        onThrottleChange = onThrottleChange
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        HoldActionPill(
-                            label = "◄",
-                            active = false,
-                            minHeightDp = 48,
+                // Controles inferiores izquierdos (GAS 3D + ▲/▼ en Fácil, GAS + timón en Realista)
+                if (easyFlightMode) {
+                    Row(
+                        modifier = Modifier.alpha(if (controlsLocked) 0.42f else 1f),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ThrottleLever3D(
+                            throttle = telemetry.throttle,
                             enabled = !controlsLocked,
-                            tag = "rudder_left_button",
-                            modifier = Modifier.width(52.dp),
-                            onPressChange = { pressed -> onYawChange(if (pressed) -0.85f else 0f) }
+                            onThrottleChange = onThrottleChange
                         )
-                        HoldActionPill(
-                            label = "►",
-                            active = false,
-                            minHeightDp = 48,
+                        VerticalPitchButtons(
                             enabled = !controlsLocked,
-                            tag = "rudder_right_button",
-                            modifier = Modifier.width(52.dp),
-                            onPressChange = { pressed -> onYawChange(if (pressed) 0.85f else 0f) }
+                            onPitchChange = { pitch ->
+                                easyPitch = pitch
+                                onJoystickChange(easyRoll, easyPitch)
+                            },
+                            modifier = Modifier.padding(bottom = 12.dp)
                         )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.alpha(if (controlsLocked) 0.42f else 1f),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ThrottleLever(
+                            throttle = telemetry.throttle,
+                            enabled = !controlsLocked,
+                            onThrottleChange = onThrottleChange
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            HoldActionPill(
+                                label = "◄",
+                                active = false,
+                                minHeightDp = 48,
+                                enabled = !controlsLocked,
+                                tag = "rudder_left_button",
+                                modifier = Modifier.width(52.dp),
+                                onPressChange = { pressed -> onYawChange(if (pressed) -0.85f else 0f) }
+                            )
+                            HoldActionPill(
+                                label = "►",
+                                active = false,
+                                minHeightDp = 48,
+                                enabled = !controlsLocked,
+                                tag = "rudder_right_button",
+                                modifier = Modifier.width(52.dp),
+                                onPressChange = { pressed -> onYawChange(if (pressed) 0.85f else 0f) }
+                            )
+                        }
                     }
                 }
             }
@@ -944,7 +884,7 @@ private fun HudGlassActionPill(
                 onClick = onClick
             )
             .testTag(tag)
-            .padding(horizontal = horizontalPaddingDp.dp, vertical = 10.dp)
+            .padding(horizontal = horizontalPaddingDp.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
@@ -953,7 +893,9 @@ private fun HudGlassActionPill(
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
             ),
             color = txtColor,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

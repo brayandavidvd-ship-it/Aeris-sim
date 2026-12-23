@@ -256,7 +256,7 @@ float calcShadow(vec4 lpNear, vec4 lpFar, vec3 n, vec3 l) {
     return 0.0;
 }
 
-vec3 sampleDualScale(sampler2D tex, vec2 worldXZ, float nearMeters, float farMeters) {
+vec3 sampleDualScale(sampler2D tex, vec2 worldXZ, float nearMeters, float farMeters, float farMix) {
     vec2 uvNear = mod(worldXZ, nearMeters * 16.0) / nearMeters;
     vec3 texNear = texture(tex, uvNear).rgb;
     if (uDualScaleTex < 0.5) return texNear;
@@ -264,17 +264,17 @@ vec3 sampleDualScale(sampler2D tex, vec2 worldXZ, float nearMeters, float farMet
     vec2 rotXZ = mat2(0.90896575, -0.41687080, 0.41687080, 0.90896575) * worldXZ;
     vec2 uvFar = mod(rotXZ, farMeters * 16.0) / farMeters;
     vec3 texFar = texture(tex, uvFar).rgb;
-    return mix(texNear, texFar, 0.42);
+    return mix(texNear, texFar, farMix);
 }
 
 vec3 sampleRockTriplanar(vec3 worldPos, vec3 n) {
-    vec3 topTex = sampleDualScale(uTexRock, worldPos.xz, 42.0, 210.0);
+    vec3 topTex = sampleDualScale(uTexRock, worldPos.xz, 22.0, 110.0, 0.30);
     if (n.y > 0.80) return topTex;
     vec3 w = abs(n);
     w = w * w * w;
     w /= max(w.x + w.y + w.z, 0.0001);
-    vec3 xTex = texture(uTexRock, mod(worldPos.zy, 672.0) / 42.0).rgb;
-    vec3 zTex = texture(uTexRock, mod(worldPos.xy, 672.0) / 42.0).rgb;
+    vec3 xTex = texture(uTexRock, mod(worldPos.zy, 352.0) / 22.0).rgb;
+    vec3 zTex = texture(uTexRock, mod(worldPos.xy, 352.0) / 22.0).rgb;
     return xTex * w.x + topTex * w.y + zTex * w.z;
 }
 
@@ -284,8 +284,10 @@ void main() {
     float h = vWorldPos.y;
     float slope = 1.0 - clamp(n.y, 0.0, 1.0);
     float dist = length(vWorldPos - uCamPos);
-    // Desvanecer influencia de textura sobre 900 m para evitar aliasing/sparkle en horizonte
-    float texFade = 1.0 - smoothstep(820.0, 1450.0, dist);
+    // Desvanecer influencia de textura: ~900 m en Bajo, ~1600 m en Medio/Alto/Ultra
+    float fadeStart = (uDualScaleTex > 0.5) ? 1400.0 : 820.0;
+    float fadeEnd = (uDualScaleTex > 0.5) ? 2100.0 : 1450.0;
+    float texFade = 1.0 - smoothstep(fadeStart, fadeEnd, dist);
 
     // Ruido continuo multifrecuencia (elimina cuadros visibles en el suelo)
     float nMacro = smoothNoise(vWorldPos.xz * 0.007);
@@ -310,19 +312,20 @@ void main() {
     float snowMask = smoothstep(300.0, 425.0, h - slope * 135.0 + nMid * 28.0);
     float mesaFactor = smoothstep(10500.0, 15500.0, vWorldPos.x);
 
-    // Muestreo de texturas CC0 reales (con fade de distancia y triplanar en laderas empinadas)
+    // Muestreo de texturas CC0 reales (con fade extendido y triplanar en laderas empinadas)
     if (texFade > 0.01) {
         if (grassMask > 0.01 && snowMask < 0.99) {
-            vec3 grassTex = sampleDualScale(uTexGrass, vWorldPos.xz, 42.0, 210.0);
-            valleyGrass = mix(valleyGrass, valleyGrass * (0.65 + 0.70 * grassTex), 0.75 * texFade);
-            deepForest = mix(deepForest, deepForest * (0.68 + 0.65 * grassTex), 0.60 * texFade);
+            vec3 grassTex = sampleDualScale(uTexGrass, vWorldPos.xz, 18.0, 95.0, 0.30);
+            valleyGrass = mix(valleyGrass, grassTex * 1.15, 0.72 * texFade);
+            deepForest = mix(deepForest, grassTex * vec3(0.76, 0.88, 0.74), 0.58 * texFade);
         }
         if (rockMask > 0.01 || n.y < 0.80 || mesaFactor > 0.01) {
             vec3 rockTex = sampleRockTriplanar(vWorldPos, n);
-            rock = mix(rock, rock * (0.68 + 0.72 * rockTex), 0.78 * texFade);
+            vec3 rockDetail = pow(max(rockTex, vec3(0.0001)), vec3(1.05)) * 1.08;
+            rock = mix(rock, rockDetail, 0.78 * texFade);
         }
         if (snowMask > 0.01) {
-            vec3 snowTex = sampleDualScale(uTexSnow, vWorldPos.xz, 42.0, 210.0);
+            vec3 snowTex = sampleDualScale(uTexSnow, vWorldPos.xz, 24.0, 115.0, 0.30);
             // Suaviza las vetas oscuras de terrain_snow.jpg para mantener picos blancos limpios
             vec3 cleanSnow = mix(vec3(0.92, 0.94, 0.97), snowTex * vec3(1.06, 1.07, 1.09), 0.38);
             snow = mix(snow, cleanSnow, 0.82 * texFade);
@@ -341,7 +344,8 @@ void main() {
         vec3 canyonWall = mix(vec3(0.50, 0.27, 0.19), vec3(0.64, 0.38, 0.25), strata * 0.7 + nFine * 0.3);
         if (texFade > 0.01) {
             vec3 rockTex = sampleRockTriplanar(vWorldPos, n);
-            canyonWall = mix(canyonWall, canyonWall * (0.72 + 0.62 * rockTex), 0.65 * texFade);
+            vec3 rockDetail = pow(max(rockTex, vec3(0.0001)), vec3(1.05)) * 1.08;
+            canyonWall = mix(canyonWall, canyonWall * (0.62 + 0.88 * rockDetail), 0.68 * texFade);
         }
         vec3 mesaCol = mix(redSand, canyonWall, clamp(smoothstep(0.14, 0.38, slope) + strata * 0.22, 0.0, 1.0));
         albedo = mix(albedo, mesaCol, mesaFactor * (1.0 - snowMask * 0.65));
@@ -665,13 +669,13 @@ void main() {
             rough = clamp(rough + (0.5 - metalGrain) * 0.10, 0.12, 0.85);
         }
     } else if (uMaterialKind > 5.5 && uMaterialKind < 6.5) {
-        // Asfalto real en pistas y rodajes (~14 m por repetición en coordenadas locales)
+        // Asfalto real en pistas y rodajes (~11 m por repetición en coordenadas locales)
         if (uUseSurfaceTex > 0.5) {
-            vec2 rwUV = (vLocalPos.xz * uTexScale.xz) / 14.0;
+            vec2 rwUV = (vLocalPos.xz * uTexScale.xz) / 11.0;
             vec3 aspTex = texture(uSurfaceTex, rwUV).rgb;
             float aspLuma = dot(aspTex, vec3(0.299, 0.587, 0.114));
-            vec3 aspAlbedo = mix(baseCol * 1.15, aspTex * 0.72, 0.70) * mix(0.86, 1.10, aspLuma);
-            baseCol = mix(baseCol, aspAlbedo, 0.90);
+            vec3 aspAlbedo = mix(baseCol * 1.08, aspTex * 0.96, 0.82) * mix(0.88, 1.08, aspLuma);
+            baseCol = mix(baseCol, aspAlbedo, 0.92);
             rough = clamp(0.76 + (0.5 - aspLuma) * 0.16, 0.62, 0.94);
         }
     } else if (uMaterialKind > 4.5 && uMaterialKind < 5.5) {

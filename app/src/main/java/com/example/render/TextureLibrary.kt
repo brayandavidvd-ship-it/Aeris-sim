@@ -169,7 +169,9 @@ class TextureLibrary(context: Context) {
             return uploadFallbackTexture()
         }
         return try {
-            uploadBitmapToGl(bitmap, aniso)
+            val id = uploadBitmapToGl(bitmap, aniso)
+            Log.i(TAG, "Cargada '$fileName' ${bitmap.width}x${bitmap.height} aniso=$aniso")
+            id
         } catch (t: Throwable) {
             Log.w(TAG, "Error subiendo '$assetPath' a OpenGL: ${t.message}. Usando fallback 1×1.")
             uploadFallbackTexture()
