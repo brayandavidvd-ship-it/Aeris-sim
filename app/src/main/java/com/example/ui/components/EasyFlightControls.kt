@@ -313,8 +313,8 @@ fun ThrottleLever3D(
 
 /**
  * Dos botones circulares verticales (>= 52.dp, 10.dp de separación) junto a la palanca GAS:
- * - ▲: subir morro (~+10° objetivo) mientras se mantiene presionado.
- * - ▼: bajar morro (~-9° objetivo, seguro cerca del suelo) mientras se mantiene presionado.
+ * - ▲: subir morro (~+16° objetivo) mientras se mantiene presionado.
+ * - ▼: bajar morro (~-13° objetivo, seguro cerca del suelo) mientras se mantiene presionado.
  * - Al soltar, envía pitch = 0f para auto-nivelado suave.
  */
 @Composable
@@ -413,7 +413,7 @@ private fun PitchCircleButton(
 /**
  * Yugo giratorio realista (solo modo Fácil, MD3 mate oscuro):
  * - Empuñaduras anatómicas, radios metálicos sombreados y cubo central.
- * - Arrastrar horizontalmente rota el yugo (-45°..+45°) y comanda giro coordinado (±28° alabeo).
+ * - Arrastrar horizontalmente rota el yugo (-45°..+45°) y comanda giro coordinado (±38° alabeo).
  * - Retorna con resorte a 0° al soltar, nivelando alas automáticamente.
  */
 @Composable
@@ -427,8 +427,8 @@ fun FlightYokeControl(
     val visualRoll by animateFloatAsState(
         targetValue = targetRoll,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessHigh
         ),
         label = "yoke_angle"
     )

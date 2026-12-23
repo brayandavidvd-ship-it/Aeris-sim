@@ -638,7 +638,7 @@ class FlightRenderer(
         drawLandmarks(dayFactor, tier)
 
         // Sombra proyectada simple bajo la aeronave en nivel Medio
-        if (activeShadowMode == 1) {
+        if (activeShadowMode == 1 && !isHangarView) {
             drawSimpleProjectedShadow(renderState)
         }
 
@@ -727,12 +727,13 @@ class FlightRenderer(
                 val rightX = cos(angle)
                 val rightZ = -sin(angle)
                 val shift = baseDist * 0.24f
+                val elevY = HangarShowroomFactory.HANGAR_ELEVATION_OFFSET_M + HangarShowroomFactory.PLATFORM_TOP_Y
                 camPos.set(
                     pos.x + sin(angle) * cx * baseDist - rightX * shift,
-                    pos.y + sin(pitch) * baseDist + 1.8f,
+                    pos.y + elevY + sin(pitch) * baseDist + 1.8f,
                     pos.z + cos(angle) * cx * baseDist - rightZ * shift
                 )
-                camTarget.set(pos.x - rightX * shift, pos.y + 0.85f, pos.z - rightZ * shift)
+                camTarget.set(pos.x - rightX * shift, pos.y + elevY + 0.85f, pos.z - rightZ * shift)
                 camUp.set(0f, 1f, 0f)
                 return
             }
@@ -1311,7 +1312,8 @@ class FlightRenderer(
 
     /** Showroom 3D completo de Hangar (piso concreto, plataforma 72 seg, cerchas, luces, utilería). */
     private fun drawHangarApron(state: FlightState, dayFactor: Float) {
-        val groundY = WorldTerrainSampler.getSafeSurfaceHeight(state.position.x, state.position.z)
+        val groundY = WorldTerrainSampler.getSafeSurfaceHeight(state.position.x, state.position.z) +
+            HangarShowroomFactory.HANGAR_ELEVATION_OFFSET_M
         val glow = if (dayFactor < 0.55f) 0.72f else 0.36f
         val platScale = when (activeAircraftType) {
             AircraftType.TURBOPROP, AircraftType.JET -> 1.18f
@@ -1322,7 +1324,7 @@ class FlightRenderer(
         // Activar iluminación cenital cálida de showroom SOLO para el Hangar + aeronave en exhibición
         GLES30.glUniform1f(litShader.uniform("uHangarLightBoost"), 1.0f)
 
-        // Base mundial del showroom alineada con el eje de la aeronave en pista (separación vertical estricta)
+        // Base mundial elevada (+1.20 m sobre terreno) alineada con el eje de la aeronave en exhibición
         Matrix.setIdentityM(modelMat, 0)
         Matrix.translateM(modelMat, 0, state.position.x, groundY + HangarShowroomFactory.FLOOR_Y, state.position.z)
         Matrix.rotateM(modelMat, 0, -state.headingDeg, 0f, 1f, 0f)
@@ -1391,9 +1393,9 @@ class FlightRenderer(
         GLES30.glUniform3f(litShader.uniform("uEmissive"), 0f, 0f, 0f)
         drawGpuMesh(hangarPlatformMesh)
 
-        // 7. Marcas de fosa amarillas/negras y anillo de plataforma (y = 0.038f, polygonOffset -1,-1, depthMask=false)
+        // 7. Marcas de fosa amarillas/negras y anillo de plataforma (localY = 0.065f, polygonOffset -2,-2, depthMask=false)
         GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
-        GLES30.glPolygonOffset(-1.0f, -1.0f)
+        GLES30.glPolygonOffset(-2.0f, -2.0f)
         GLES30.glDepthMask(false)
         GLES30.glUniformMatrix4fv(litShader.uniform("uModel"), 1, false, modelMat, 0)
         GLES30.glUniform4f(litShader.uniform("uColor"), 0.82f, 0.64f, 0.20f, 1f)
@@ -1535,7 +1537,10 @@ class FlightRenderer(
         if (cameraMode == CameraMode.COCKPIT && !isMenuBackground && !cineActive) return
         val model = activeAircraftModel(tier) ?: return
         Matrix.setIdentityM(modelMat, 0)
-        Matrix.translateM(modelMat, 0, state.position.x, state.position.y, state.position.z)
+        val hangarLiftY = if (isHangarView && isMenuBackground) {
+            HangarShowroomFactory.HANGAR_ELEVATION_OFFSET_M + HangarShowroomFactory.PLATFORM_TOP_Y
+        } else 0f
+        Matrix.translateM(modelMat, 0, state.position.x, state.position.y + hangarLiftY, state.position.z)
         state.orientation.toMatrix4(rotMat)
         Matrix.multiplyMM(modelMat, 0, modelMat, 0, rotMat, 0)
 

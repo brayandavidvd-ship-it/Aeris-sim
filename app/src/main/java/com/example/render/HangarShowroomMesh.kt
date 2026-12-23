@@ -6,8 +6,8 @@ package com.example.render
  * procedural, portón corredizo retraído (42 x 13.5 m) enmarcando pista/cielo vivos,
  * franjas diagonales de fosa, banco de trabajo, caja roja mate, tambores,
  * carro remolcador/combustible, 8 conos y escalera móvil.
- * Separación vertical estricta para 0 z-fighting:
- *   concreto = 0.000f · plataforma = 0.025f · anillo y marcas = 0.038f · sombra = 0.050f
+ * Separación vertical estricta para 0 z-fighting (conjunto elevado +1.20 m sobre terreno exterior):
+ *   concreto = 0.000f · plataforma = 0.040f · anillo y marcas = 0.065f · sombra = 0.085f
  */
 class HangarShowroomModel(
     val concreteFloor: SimpleMesh,
@@ -36,10 +36,11 @@ object HangarShowroomFactory {
         floatArrayOf(11f, 15.2f, 8f)
     )
 
+    const val HANGAR_ELEVATION_OFFSET_M = 1.20f
     const val FLOOR_Y = 0.000f
-    const val PLATFORM_TOP_Y = 0.025f
-    const val MARKINGS_Y = 0.040f
-    const val SHADOW_BLOB_Y = 0.055f
+    const val PLATFORM_TOP_Y = 0.040f
+    const val MARKINGS_Y = 0.065f
+    const val SHADOW_BLOB_Y = 0.085f
 
     fun createHangarShowroom(): HangarShowroomModel {
         val floorBuilder = MeshBuilder().apply {
@@ -102,15 +103,15 @@ object HangarShowroomFactory {
             val hWall = 16.0f
             val hRoof = 17.8f
 
-            // Pared trasera (+Z) cerrada con hastial triangular (mirando hacia -Z)
-            addQuad(-w, 0f, zBack, w, 0f, zBack, w, hWall, zBack, -w, hWall, zBack)
-            addTri(-w, hWall, zBack, w, hWall, zBack, 0f, hRoof, zBack)
+            // Pared trasera (+Z) cerrada con hastial triangular (CCW vista desde el interior -> normal -Z)
+            addQuad(w, 0f, zBack, -w, 0f, zBack, -w, hWall, zBack, w, hWall, zBack)
+            addTri(w, hWall, zBack, -w, hWall, zBack, 0f, hRoof, zBack)
             // Zócalo reforzado en pared trasera
             addBox(0f, 1.3f, zBack - 0.25f, w * 1.98f, 2.6f, 0.4f)
 
-            // Paredes laterales cerradas (X = -w mirando +X, X = +w mirando -X)
-            addQuad(-w, 0f, zFront, -w, 0f, zBack, -w, hWall, zBack, -w, hWall, zFront)
-            addQuad(w, 0f, zBack, w, 0f, zFront, w, hWall, zFront, w, hWall, zBack)
+            // Paredes laterales cerradas (CCW vistas desde el interior: X = -w normal +X, X = +w normal -X)
+            addQuad(-w, 0f, zBack, -w, 0f, zFront, -w, hWall, zFront, -w, hWall, zBack)
+            addQuad(w, 0f, zFront, w, 0f, zBack, w, hWall, zBack, w, hWall, zFront)
             // Zócalos laterales
             addBox(-w + 0.22f, 1.25f, 0f, 0.38f, 2.5f, 59.4f)
             addBox(w - 0.22f, 1.25f, 0f, 0.38f, 2.5f, 59.4f)
@@ -122,18 +123,18 @@ object HangarShowroomFactory {
                 addBox(w - 0.40f, hWall * 0.5f, z, 0.72f, hWall, 0.65f)
             }
 
-            // Techo a dos aguas cerrado (mirando hacia abajo -Y)
-            addQuad(-w, hWall, zFront, -w, hWall, zBack, 0f, hRoof, zBack, 0f, hRoof, zFront)
-            addQuad(0f, hRoof, zFront, 0f, hRoof, zBack, w, hWall, zBack, w, hWall, zFront)
+            // Techo a dos aguas cerrado (CCW visto desde el interior -> normales apuntando hacia adentro/abajo)
+            addQuad(-w, hWall, zBack, -w, hWall, zFront, 0f, hRoof, zFront, 0f, hRoof, zBack)
+            addQuad(0f, hRoof, zBack, 0f, hRoof, zFront, w, hWall, zFront, w, hWall, zBack)
 
-            // Fachada frontal (Z = -30) con hastial cerrado y gran portón corredizo retraído (42 x 13.5 m)
+            // Fachada frontal (Z = -30) con hastial cerrado y gran portón abierto (42 x 13.5 m)
             val doorHalfW = 21.0f
             val doorH = 13.5f
             addBox(-(w + doorHalfW) * 0.5f, hWall * 0.5f, zFront, w - doorHalfW, hWall, 0.6f)
             addBox((w + doorHalfW) * 0.5f, hWall * 0.5f, zFront, w - doorHalfW, hWall, 0.6f)
             addBox(0f, (hWall + doorH) * 0.5f, zFront, doorHalfW * 2.0f, hWall - doorH, 0.75f)
-            // Hastial frontal cerrado (mirando +Z hacia el interior)
-            addTri(w, hWall, zFront, -w, hWall, zFront, 0f, hRoof, zFront)
+            // Hastial frontal cerrado (CCW visto desde el interior -> normal +Z)
+            addTri(-w, hWall, zFront, w, hWall, zFront, 0f, hRoof, zFront)
             // Hojas correderas retraídas en ambos extremos del vano
             addBox(-doorHalfW - 0.9f, doorH * 0.5f, zFront + 0.62f, 1.8f, doorH, 0.55f)
             addBox(-doorHalfW - 2.9f, doorH * 0.5f, zFront + 1.05f, 1.8f, doorH, 0.55f)

@@ -953,7 +953,7 @@ class ExampleUnitTest {
         for (i in 0 until 120 * 2) {
             physics.step(state, input, weather, 1f / 120f)
         }
-        assertTrue("Expected positive right bank <= 32° (got ${state.rollDeg})", state.rollDeg in 6f..34f)
+        assertTrue("Expected positive right bank <= 40° (got ${state.rollDeg})", state.rollDeg in 10f..40f)
         assertTrue("Expected coupled rudder in coordinated turn (got ${state.rudder})", state.rudder > 0f)
 
         // 2. Soltar yugo -> auto-nivelado suave hacia 0°
