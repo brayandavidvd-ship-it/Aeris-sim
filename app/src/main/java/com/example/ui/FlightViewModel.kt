@@ -200,6 +200,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         prevState.copyFrom(currState)
 
         renderer = FlightRenderer(
+            context = application,
             weather = weather,
             replayBuffer = replayBuffer,
             onFrameUpdate = ::onGlFrameUpdate,

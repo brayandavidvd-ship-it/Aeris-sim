@@ -205,8 +205,12 @@ uniform float uStormFactor;
 uniform float uLightning;
 uniform float uShadowMode; // 0=off, 1=simple blob, 2=PCF4, 3=2-cascade PCF4
 uniform float uUltraDetail; // 0=estándar, 1=Ultra 3 octavas micro-ruido + parcelas + caminos
+uniform float uDualScaleTex; // 0=1 escala (Bajo), 1=doble escala anti-tiling (Medio/Alto/Ultra)
 uniform sampler2D uShadowMap;
 uniform sampler2D uShadowMapFar;
+uniform sampler2D uTexGrass;
+uniform sampler2D uTexRock;
+uniform sampler2D uTexSnow;
 
 out vec4 fragColor;
 
@@ -252,11 +256,36 @@ float calcShadow(vec4 lpNear, vec4 lpFar, vec3 n, vec3 l) {
     return 0.0;
 }
 
+vec3 sampleDualScale(sampler2D tex, vec2 worldXZ, float nearMeters, float farMeters) {
+    vec2 uvNear = mod(worldXZ, nearMeters * 16.0) / nearMeters;
+    vec3 texNear = texture(tex, uvNear).rgb;
+    if (uDualScaleTex < 0.5) return texNear;
+    // Rotación 0.43 rad (cos=0.90896575, sin=0.41687080) antes de mod para evitar costuras
+    vec2 rotXZ = mat2(0.90896575, -0.41687080, 0.41687080, 0.90896575) * worldXZ;
+    vec2 uvFar = mod(rotXZ, farMeters * 16.0) / farMeters;
+    vec3 texFar = texture(tex, uvFar).rgb;
+    return mix(texNear, texFar, 0.42);
+}
+
+vec3 sampleRockTriplanar(vec3 worldPos, vec3 n) {
+    vec3 topTex = sampleDualScale(uTexRock, worldPos.xz, 42.0, 210.0);
+    if (n.y > 0.80) return topTex;
+    vec3 w = abs(n);
+    w = w * w * w;
+    w /= max(w.x + w.y + w.z, 0.0001);
+    vec3 xTex = texture(uTexRock, mod(worldPos.zy, 672.0) / 42.0).rgb;
+    vec3 zTex = texture(uTexRock, mod(worldPos.xy, 672.0) / 42.0).rgb;
+    return xTex * w.x + topTex * w.y + zTex * w.z;
+}
+
 void main() {
     vec3 n = normalize(vNormal);
     vec3 l = normalize(uSunDir);
     float h = vWorldPos.y;
     float slope = 1.0 - clamp(n.y, 0.0, 1.0);
+    float dist = length(vWorldPos - uCamPos);
+    // Desvanecer influencia de textura sobre 900 m para evitar aliasing/sparkle en horizonte
+    float texFade = 1.0 - smoothstep(820.0, 1450.0, dist);
 
     // Ruido continuo multifrecuencia (elimina cuadros visibles en el suelo)
     float nMacro = smoothNoise(vWorldPos.xz * 0.007);
@@ -275,21 +304,45 @@ void main() {
     vec3 snow = mix(vec3(0.82, 0.86, 0.90), vec3(0.92, 0.95, 0.98), micro);
 
     // Mezcla por altura Y pendiente (normal.y)
-    vec3 albedo = sand;
-    albedo = mix(albedo, valleyGrass, smoothstep(1.5, 12.0 + nMacro * 8.0, h));
-    albedo = mix(albedo, deepForest, smoothstep(55.0, 145.0, h + nMacro * 35.0));
-
+    float grassMask = smoothstep(1.5, 12.0 + nMacro * 8.0, h);
+    float forestMask = smoothstep(55.0, 145.0, h + nMacro * 35.0);
     float rockMask = clamp(smoothstep(0.18, 0.44, slope) + smoothstep(225.0, 340.0, h + nMacro * 40.0), 0.0, 1.0);
-    albedo = mix(albedo, rock, rockMask);
-
     float snowMask = smoothstep(300.0, 425.0, h - slope * 135.0 + nMid * 28.0);
+    float mesaFactor = smoothstep(10500.0, 15500.0, vWorldPos.x);
+
+    // Muestreo de texturas CC0 reales (con fade de distancia y triplanar en laderas empinadas)
+    if (texFade > 0.01) {
+        if (grassMask > 0.01 && snowMask < 0.99) {
+            vec3 grassTex = sampleDualScale(uTexGrass, vWorldPos.xz, 42.0, 210.0);
+            valleyGrass = mix(valleyGrass, valleyGrass * (0.65 + 0.70 * grassTex), 0.75 * texFade);
+            deepForest = mix(deepForest, deepForest * (0.68 + 0.65 * grassTex), 0.60 * texFade);
+        }
+        if (rockMask > 0.01 || n.y < 0.80 || mesaFactor > 0.01) {
+            vec3 rockTex = sampleRockTriplanar(vWorldPos, n);
+            rock = mix(rock, rock * (0.68 + 0.72 * rockTex), 0.78 * texFade);
+        }
+        if (snowMask > 0.01) {
+            vec3 snowTex = sampleDualScale(uTexSnow, vWorldPos.xz, 42.0, 210.0);
+            // Suaviza las vetas oscuras de terrain_snow.jpg para mantener picos blancos limpios
+            vec3 cleanSnow = mix(vec3(0.92, 0.94, 0.97), snowTex * vec3(1.06, 1.07, 1.09), 0.38);
+            snow = mix(snow, cleanSnow, 0.82 * texFade);
+        }
+    }
+
+    vec3 albedo = sand;
+    albedo = mix(albedo, valleyGrass, grassMask);
+    albedo = mix(albedo, deepForest, forestMask);
+    albedo = mix(albedo, rock, rockMask);
     albedo = mix(albedo, snow, snowMask);
 
     // Bioma árido de cañón y meseta roja en el sector Este (Meseta Este / SSME)
-    float mesaFactor = smoothstep(10500.0, 15500.0, vWorldPos.x);
     if (mesaFactor > 0.01) {
         vec3 redSand = mix(vec3(0.70, 0.48, 0.32), vec3(0.79, 0.58, 0.40), micro);
         vec3 canyonWall = mix(vec3(0.50, 0.27, 0.19), vec3(0.64, 0.38, 0.25), strata * 0.7 + nFine * 0.3);
+        if (texFade > 0.01) {
+            vec3 rockTex = sampleRockTriplanar(vWorldPos, n);
+            canyonWall = mix(canyonWall, canyonWall * (0.72 + 0.62 * rockTex), 0.65 * texFade);
+        }
         vec3 mesaCol = mix(redSand, canyonWall, clamp(smoothstep(0.14, 0.38, slope) + strata * 0.22, 0.0, 1.0));
         albedo = mix(albedo, mesaCol, mesaFactor * (1.0 - snowMask * 0.65));
     }
@@ -343,7 +396,6 @@ void main() {
     color += albedo * vec3(0.45, 0.58, 0.82) * uLightning * 0.38;
 
     // Niebla aérea exponencial (en tormenta se mantiene azul-gris y deja visible la pista cercana)
-    float dist = length(vWorldPos - uCamPos);
     float fogAmt = 1.0 - exp(-pow(dist * uFogDensity, 1.48));
     color = mix(color, uFogColor, clamp(fogAmt, 0.0, 0.92));
 
@@ -541,8 +593,10 @@ in vec4 vLightPosFar;
 uniform vec4 uColor;
 uniform float uMetallic;
 uniform float uRoughness;
-uniform float uMaterialKind; // 0=normal, 1=fusalaje aluminio+paneles, 2=cristal cabina, 3=goma mate, 4=concreto hangar
+uniform float uMaterialKind; // 0=normal, 1=fusalaje aluminio+paneles, 2=cristal cabina, 3=goma mate, 4=concreto hangar, 5=paredes hangar, 6=asfalto pista
 uniform float uHangarLightBoost;
+uniform float uUseSurfaceTex; // 0=procedural puro, 1=modular con uSurfaceTex
+uniform vec3 uTexScale; // escala física local en metros (p. ej. pista width/length)
 uniform vec3 uEmissive;
 uniform vec3 uSunDir;
 uniform vec3 uCamPos;
@@ -553,6 +607,7 @@ uniform float uStormFactor;
 uniform float uShadowMode;
 uniform sampler2D uShadowMap;
 uniform sampler2D uShadowMapFar;
+uniform sampler2D uSurfaceTex;
 
 out vec4 fragColor;
 
@@ -577,8 +632,9 @@ void main() {
     vec3 baseCol = uColor.rgb;
     float rough = clamp(uRoughness, 0.08, 0.96);
     float metal = clamp(uMetallic, 0.0, 1.0);
+    float specScale = 1.0;
 
-    // Líneas de panel anti-aliasing (fwidth + smoothstep) y micro-remaches en aeronaves
+    // Líneas de panel anti-aliasing (fwidth + smoothstep) + micro-grano metálico opcional en aeronaves
     if (uMaterialKind > 0.5 && uMaterialKind < 1.5) {
         vec2 pUV = vLocalPos.xz * 1.15;
         vec2 fwA = fwidth(pUV);
@@ -598,21 +654,57 @@ void main() {
         float panelTone = fract(sin(dot(floor(pUV), vec2(12.9898, 78.233))) * 43758.5453);
         baseCol *= mix(0.84, 1.03, panelSeam) * (0.97 + 0.05 * panelTone);
         rough = clamp(rough + (1.0 - panelSeam) * 0.14, 0.14, 0.85);
+
+        // aircraft_metal.jpg es oscura: se usa solo como modulación sutil de brillo y rugosidad
+        if (uUseSurfaceTex > 0.5) {
+            vec2 metalUV = (abs(n.y) > 0.55) ? (vLocalPos.xz / 2.6) : ((abs(n.x) > 0.55) ? (vLocalPos.zy / 2.6) : (vLocalPos.xy / 2.6));
+            vec3 metalTex = texture(uSurfaceTex, metalUV).rgb;
+            float metalGrain = dot(metalTex, vec3(0.299, 0.587, 0.114));
+            baseCol *= mix(0.88, 1.08, metalGrain);
+            specScale = mix(0.65, 1.35, metalGrain);
+            rough = clamp(rough + (0.5 - metalGrain) * 0.10, 0.12, 0.85);
+        }
+    } else if (uMaterialKind > 5.5 && uMaterialKind < 6.5) {
+        // Asfalto real en pistas y rodajes (~14 m por repetición en coordenadas locales)
+        if (uUseSurfaceTex > 0.5) {
+            vec2 rwUV = (vLocalPos.xz * uTexScale.xz) / 14.0;
+            vec3 aspTex = texture(uSurfaceTex, rwUV).rgb;
+            float aspLuma = dot(aspTex, vec3(0.299, 0.587, 0.114));
+            vec3 aspAlbedo = mix(baseCol * 1.15, aspTex * 0.72, 0.70) * mix(0.86, 1.10, aspLuma);
+            baseCol = mix(baseCol, aspAlbedo, 0.90);
+            rough = clamp(0.76 + (0.5 - aspLuma) * 0.16, 0.62, 0.94);
+        }
     } else if (uMaterialKind > 4.5 && uMaterialKind < 5.5) {
-        // Lámina acanalada metálica procedural para paredes y techo del Hangar
+        // Lámina acanalada metálica + textura hangar_walls.jpg con tinte gris azulado claro
         float ribCoord = (abs(n.y) > 0.5) ? vLocalPos.x * 2.2 : (vLocalPos.x + vLocalPos.z) * 1.65;
         float rib = sin(ribCoord * 3.14159);
         float ribShade = 0.90 + 0.10 * rib;
         float panelBand = 1.0 - smoothstep(0.47, 0.495, abs(fract(vLocalPos.y * 0.28) - 0.5));
+        if (uUseSurfaceTex > 0.5) {
+            vec2 wallUV = (abs(n.y) > 0.5) ? (vLocalPos.xz / 7.2) : ((abs(n.x) > 0.5) ? (vLocalPos.zy / 7.2) : (vLocalPos.xy / 7.2));
+            vec3 wallTex = texture(uSurfaceTex, wallUV).rgb;
+            float wallLuma = dot(wallTex, vec3(0.299, 0.587, 0.114));
+            vec3 tinted = mix(baseCol, wallTex * vec3(1.12, 1.18, 1.28), 0.36) * mix(0.88, 1.08, wallLuma);
+            baseCol = tinted;
+            rough = clamp(rough + (0.5 - wallLuma) * 0.08, 0.32, 0.88);
+        }
         baseCol *= ribShade * mix(0.88, 1.0, panelBand);
         rough = clamp(rough + rib * 0.06, 0.32, 0.88);
     } else if (uMaterialKind > 3.5 && uMaterialKind < 4.5) {
-        // Concreto de hangar con juntas de dilatación y micro-grano procedural
+        // Concreto de hangar: hangar_concrete.jpg es oscura -> usar como mapa de desgaste sobre base clara
         vec2 slab = abs(fract(vLocalPos.xz * 0.25) - 0.5);
         float joint = 1.0 - smoothstep(0.478, 0.497, max(slab.x, slab.y));
-        float grain = fract(sin(dot(floor(vLocalPos.xz * 3.5), vec2(12.9898, 78.233))) * 43758.5453);
-        baseCol *= mix(0.82, 1.02, joint) * (0.94 + 0.10 * grain);
-        rough = clamp(rough + (1.0 - joint) * 0.12, 0.35, 0.94);
+        if (uUseSurfaceTex > 0.5) {
+            vec2 floorUV = (vLocalPos.xz * uTexScale.xz) / 7.5;
+            vec3 concreteTex = texture(uSurfaceTex, floorUV).rgb;
+            float wear = dot(concreteTex, vec3(0.299, 0.587, 0.114));
+            baseCol = baseCol * mix(0.82, 1.08, wear) * mix(0.88, 1.02, joint);
+            rough = clamp(rough + (0.5 - wear) * 0.14 + (1.0 - joint) * 0.10, 0.38, 0.94);
+        } else {
+            float grain = fract(sin(dot(floor(vLocalPos.xz * 3.5), vec2(12.9898, 78.233))) * 43758.5453);
+            baseCol *= mix(0.82, 1.02, joint) * (0.94 + 0.10 * grain);
+            rough = clamp(rough + (1.0 - joint) * 0.12, 0.35, 0.94);
+        }
     }
 
     // Sombra recibida (PCF 4 en Alto/Ultra)
@@ -639,7 +731,7 @@ void main() {
     vec3 f0 = mix(vec3(0.04), baseCol, metal);
     vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - hdv, 5.0);
     float dTerm = ggxDist(ndh, rough);
-    vec3 spec = fresnel * dTerm * 0.28 * (1.0 - shadow) * sunCol * (0.2 + 0.9 * uDayFactor);
+    vec3 spec = fresnel * dTerm * 0.28 * specScale * (1.0 - shadow) * sunCol * (0.2 + 0.9 * uDayFactor);
 
     // Reflejo de cielo/entorno en aluminio satinado y cristal de cabina
     vec3 refl = reflect(-v, n);

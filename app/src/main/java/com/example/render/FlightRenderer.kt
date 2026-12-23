@@ -1,5 +1,6 @@
 package com.example.render
 
+import android.content.Context
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -59,6 +60,7 @@ enum class CockpitFocusZone(val displayName: String) {
  * y postproceso (bloom, ACES tonemap, viñeta, lluvia, lens flare).
  */
 class FlightRenderer(
+    context: Context,
     private val weather: WeatherState,
     private val replayBuffer: ReplayBuffer,
     private val onFrameUpdate: (dtSec: Float, outState: FlightState) -> Unit,
@@ -135,6 +137,7 @@ class FlightRenderer(
     private val renderState = FlightState()
     private val terrainManager = TerrainChunkManager()
     private val instrumentsTexture = CockpitInstrumentsTexture()
+    private val textureLibrary = TextureLibrary(context)
     private val frustum = Frustum()
 
     // Shaders
@@ -401,6 +404,11 @@ class FlightRenderer(
 
         terrainManager.initGl()
         instrumentsTexture.initGl()
+        val initialTier = effectiveTier()
+        textureLibrary.loadAllAfterContextCreated(
+            useLowRes = initialTier == QualityLevel.LOW,
+            requestedAniso = targetAnisotropyFor(initialTier)
+        )
         initWaterPlane()
         initPostQuad()
         initCockpitPanelQuad()
@@ -474,6 +482,10 @@ class FlightRenderer(
         }
 
         val tier = effectiveTier()
+        textureLibrary.syncQualityIfNeeded(
+            useLowRes = tier == QualityLevel.LOW,
+            requestedAniso = targetAnisotropyFor(tier)
+        )
 
         // Aplicar sincronización inmediata solicitada al cambiar avión o reiniciar
         if (hasPendingSyncState) {
@@ -578,11 +590,17 @@ class FlightRenderer(
         // 1. Cielo atmosférico Rayleigh/Mie + sol/luna/estrellas/nubes escalonadas
         drawSky(stormFactor, tier.cloudQuality)
 
-        // 2. Terreno con biomas por altura+pendiente y sombras (0 / blob / PCF4 / 2 cascadas)
+        // 2. Terreno con biomas por altura+pendiente, texturas CC0 y sombras (0 / blob / PCF4 / 2 cascadas)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowDepthTex)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadowDepthTexFar)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureLibrary.terrainGrassTex)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureLibrary.terrainRockTex)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureLibrary.terrainSnowTex)
         terrainShader.use()
         GLES30.glUniformMatrix4fv(terrainShader.uniform("uViewProj"), 1, false, vpMat, 0)
         GLES30.glUniformMatrix4fv(terrainShader.uniform("uLightSpaceMatrix"), 1, false, lightSpaceMat, 0)
@@ -596,8 +614,12 @@ class FlightRenderer(
         GLES30.glUniform1f(terrainShader.uniform("uLightning"), weather.lightningFlash)
         GLES30.glUniform1f(terrainShader.uniform("uShadowMode"), activeShadowMode.toFloat())
         GLES30.glUniform1f(terrainShader.uniform("uUltraDetail"), if (tier == QualityLevel.ULTRA) 1f else 0f)
+        GLES30.glUniform1f(terrainShader.uniform("uDualScaleTex"), if (tier == QualityLevel.LOW) 0f else 1f)
         GLES30.glUniform1i(terrainShader.uniform("uShadowMap"), 0)
         GLES30.glUniform1i(terrainShader.uniform("uShadowMapFar"), 1)
+        GLES30.glUniform1i(terrainShader.uniform("uTexGrass"), 2)
+        GLES30.glUniform1i(terrainShader.uniform("uTexRock"), 3)
+        GLES30.glUniform1i(terrainShader.uniform("uTexSnow"), 4)
         terrainManager.drawTerrain(frustum)
 
         // 2b. Mundo vivo 3D instanciado EXCLUSIVO del modo Ultra (ciudades, autos, granjas solares, molinos, barcos)
@@ -847,6 +869,30 @@ class FlightRenderer(
     private fun effectiveTier(): QualityLevel =
         if (qualityLevel == QualityLevel.AUTO) dynamicAutoTier else qualityLevel
 
+    private fun targetAnisotropyFor(tier: QualityLevel): Float = when (tier) {
+        QualityLevel.ULTRA -> 8f
+        QualityLevel.HIGH, QualityLevel.AUTO -> 4f
+        QualityLevel.MEDIUM -> 2f
+        QualityLevel.LOW -> 1f
+    }
+
+    private fun bindSurfaceTexture(texId: Int, sx: Float = 1f, sz: Float = 1f) {
+        if (texId != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+            GLES30.glUniform1i(litShader.uniform("uSurfaceTex"), 2)
+            GLES30.glUniform1f(litShader.uniform("uUseSurfaceTex"), 1f)
+            GLES30.glUniform3f(litShader.uniform("uTexScale"), sx, 1f, sz)
+        } else {
+            GLES30.glUniform1f(litShader.uniform("uUseSurfaceTex"), 0f)
+        }
+    }
+
+    private fun clearSurfaceTexture() {
+        GLES30.glUniform1f(litShader.uniform("uUseSurfaceTex"), 0f)
+        GLES30.glUniform3f(litShader.uniform("uTexScale"), 1f, 1f, 1f)
+    }
+
     private fun renderShadowPass(shadowMode: Int) {
         val sx = renderState.position.x
         val sy = renderState.position.y
@@ -981,8 +1027,11 @@ class FlightRenderer(
         GLES30.glUniform1f(litShader.uniform("uShadowMode"), shadowMode.toFloat())
         GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 0f)
         GLES30.glUniform1f(litShader.uniform("uHangarLightBoost"), 0f)
+        GLES30.glUniform1f(litShader.uniform("uUseSurfaceTex"), 0f)
+        GLES30.glUniform3f(litShader.uniform("uTexScale"), 1f, 1f, 1f)
         GLES30.glUniform1i(litShader.uniform("uShadowMap"), 0)
         GLES30.glUniform1i(litShader.uniform("uShadowMapFar"), 1)
+        GLES30.glUniform1i(litShader.uniform("uSurfaceTex"), 2)
     }
 
     private fun drawAirfields(dayFactor: Float, halosEnabled: Boolean, tier: QualityLevel) {
@@ -993,8 +1042,10 @@ class FlightRenderer(
 
         for (af in WorldAirfields.all) {
             val y = af.elevationM + 0.14f
-            // Asfalto principal
-            drawBox(af.centerX, y, af.centerZ, af.headingDeg, af.widthM, 0.25f, af.lengthM, 0.14f, 0.15f, 0.17f, 0.05f, 0.85f)
+            // Asfalto principal con textura real (~14 m por repetición a lo largo de la pista)
+            GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 6f)
+            bindSurfaceTexture(textureLibrary.runwayAsphaltTex, af.widthM, af.lengthM)
+            drawBox(af.centerX, y, af.centerZ, af.headingDeg, af.widthM, 0.25f, af.lengthM, 0.24f, 0.25f, 0.27f, 0.04f, 0.84f)
 
             // Aeropuerto completo a escala real en Medio, Alto y Ultra
             if (fullAirport) {
@@ -1002,18 +1053,24 @@ class FlightRenderer(
                 val twX = af.centerX + af.rightX * txOffset
                 val twZ = af.centerZ + af.rightZ * txOffset
                 // Calle de rodaje paralela (taxiway)
-                drawBox(twX, y - 0.02f, twZ, af.headingDeg, 18f, 0.22f, af.lengthM * 0.88f, 0.17f, 0.18f, 0.20f, 0.04f, 0.88f)
+                bindSurfaceTexture(textureLibrary.runwayAsphaltTex, 18f, af.lengthM * 0.88f)
+                drawBox(twX, y - 0.02f, twZ, af.headingDeg, 18f, 0.22f, af.lengthM * 0.88f, 0.26f, 0.27f, 0.29f, 0.04f, 0.86f)
                 // 3 calles de conexión entre pista y taxiway
+                bindSurfaceTexture(textureLibrary.runwayAsphaltTex, txOffset + 8f, 22f)
                 for (frac in floatArrayOf(-0.36f, 0f, 0.36f)) {
                     val cx = af.centerX + af.forwardX * (af.lengthM * frac) + af.rightX * (txOffset * 0.5f)
                     val cz = af.centerZ + af.forwardZ * (af.lengthM * frac) + af.rightZ * (txOffset * 0.5f)
-                    drawBox(cx, y - 0.03f, cz, af.headingDeg, txOffset + 8f, 0.21f, 22f, 0.17f, 0.18f, 0.20f, 0.04f, 0.88f)
+                    drawBox(cx, y - 0.03f, cz, af.headingDeg, txOffset + 8f, 0.21f, 22f, 0.26f, 0.27f, 0.29f, 0.04f, 0.86f)
                 }
 
-                // Plataforma civil (apron) frente a la terminal
+                // Plataforma civil (apron) frente a la terminal con concreto desgastado suave
                 val apronX = af.terminalX - af.rightX * 48f
                 val apronZ = af.terminalZ - af.rightZ * 48f
-                drawBox(apronX, y - 0.04f, apronZ, af.headingDeg, 96f, 0.20f, 260f, 0.24f, 0.25f, 0.26f, 0.03f, 0.92f)
+                GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 4f)
+                bindSurfaceTexture(textureLibrary.hangarConcreteTex, 96f, 260f)
+                drawBox(apronX, y - 0.04f, apronZ, af.headingDeg, 96f, 0.20f, 260f, 0.44f, 0.46f, 0.48f, 0.03f, 0.90f)
+                clearSurfaceTexture()
+                GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 0f)
 
                 // Terminal principal a escala real (160 × 22 × 40 m) con fachada acristalada
                 drawBox(af.terminalX, af.elevationM + 10.5f, af.terminalZ, af.headingDeg, 40f, 21f, 160f, 0.78f, 0.80f, 0.82f, 0.12f, 0.58f)
@@ -1063,6 +1120,13 @@ class FlightRenderer(
                 }
             }
 
+            clearSurfaceTexture()
+            GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 0f)
+
+            // Marcas blancas nítidas con GL_POLYGON_OFFSET_FILL para evitar parpadeo sobre el asfalto
+            GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
+            GLES30.glPolygonOffset(-2.0f, -2.0f)
+
             // Eje central discontinuo blanco
             val dashCount = 14
             val spacing = af.lengthM / (dashCount + 2)
@@ -1091,6 +1155,7 @@ class FlightRenderer(
                     drawBoxEmissive(lx, y + 0.6f, lz, af.headingDeg, size, 1.0f, size, 1.0f, 0.96f, 0.85f, 1.3f * lightsBoost, 0.95f * lightsBoost, 0.55f * lightsBoost)
                 }
             }
+            GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
 
             // Luces de borde de pista
             for (i in -6..6) {
@@ -1189,10 +1254,14 @@ class FlightRenderer(
 
             when (lm.kind) {
                 LandmarkKind.HANGAR -> {
-                    GLES30.glUniform4f(litShader.uniform("uColor"), 0.52f, 0.56f, 0.61f, 1f)
-                    GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.45f)
-                    GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.55f)
+                    GLES30.glUniform4f(litShader.uniform("uColor"), 0.52f, 0.56f, 0.62f, 1f)
+                    GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.35f)
+                    GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.58f)
+                    GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 5f)
+                    bindSurfaceTexture(textureLibrary.hangarWallsTex, 1f, 1f)
                     drawGpuMesh(hangarMesh)
+                    clearSurfaceTexture()
+                    GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 0f)
                 }
                 LandmarkKind.TERMINAL -> {
                     GLES30.glUniform4f(litShader.uniform("uColor"), 0.78f, 0.80f, 0.83f, 1f)
@@ -1329,23 +1398,26 @@ class FlightRenderer(
         Matrix.translateM(modelMat, 0, state.position.x, groundY + HangarShowroomFactory.FLOOR_Y, state.position.z)
         Matrix.rotateM(modelMat, 0, -state.headingDeg, 0f, 1f, 0f)
 
-        // 1. Losa de concreto procedural en y = 0.000f (uMaterialKind = 4)
+        // 1. Losa de concreto en y = 0.000f (hangar_concrete.jpg como mapa de desgaste sobre base clara)
         GLES30.glUniformMatrix4fv(litShader.uniform("uModel"), 1, false, modelMat, 0)
-        GLES30.glUniform4f(litShader.uniform("uColor"), 0.23f, 0.25f, 0.29f, 1f)
-        GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.06f)
+        GLES30.glUniform4f(litShader.uniform("uColor"), 0.56f, 0.59f, 0.62f, 1f)
+        GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.05f)
         GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.80f)
         GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 4f)
+        bindSurfaceTexture(textureLibrary.hangarConcreteTex, 1f, 1f)
         GLES30.glUniform3f(litShader.uniform("uEmissive"), 0f, 0f, 0f)
         drawGpuMesh(hangarShowroom.concreteFloor)
 
-        // 2. Paredes acanaladas cerradas, hastiales y portón corredizo retraído (uMaterialKind = 5)
-        GLES30.glUniform4f(litShader.uniform("uColor"), 0.24f, 0.27f, 0.31f, 1f)
-        GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.24f)
-        GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.68f)
+        // 2. Paredes acanaladas cerradas, hastiales y techo (hangar_walls.jpg con tinte gris azulado suave)
+        GLES30.glUniform4f(litShader.uniform("uColor"), 0.44f, 0.48f, 0.54f, 1f)
+        GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.22f)
+        GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.64f)
         GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 5f)
+        bindSurfaceTexture(textureLibrary.hangarWallsTex, 1f, 1f)
         drawGpuMesh(hangarShowroom.wallsAndDoor)
 
         // 3. Cerchas metálicas del techo y riel superior
+        clearSurfaceTexture()
         GLES30.glUniform4f(litShader.uniform("uColor"), 0.36f, 0.40f, 0.45f, 1f)
         GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.65f)
         GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.44f)
@@ -1381,17 +1453,20 @@ class FlightRenderer(
         GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.50f)
         drawGpuMesh(hangarShowroom.propsRed)
 
-        // 6. Plataforma circular giratoria mate (top exacto y = 0.025f, faldón hasta 0.000f)
+        // 6. Plataforma circular giratoria mate (base concreta clara-pizarra + mapa de desgaste)
         Matrix.setIdentityM(partMat, 0)
         Matrix.translateM(partMat, 0, state.position.x, groundY, state.position.z)
         Matrix.scaleM(partMat, 0, platScale, 1f, platScale)
         GLES30.glUniformMatrix4fv(litShader.uniform("uModel"), 1, false, partMat, 0)
-        GLES30.glUniform4f(litShader.uniform("uColor"), 0.18f, 0.21f, 0.25f, 1f)
-        GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.22f)
-        GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.58f)
-        GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 0f)
+        GLES30.glUniform4f(litShader.uniform("uColor"), 0.46f, 0.49f, 0.54f, 1f)
+        GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.14f)
+        GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.60f)
+        GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 4f)
+        bindSurfaceTexture(textureLibrary.hangarConcreteTex, platScale, platScale)
         GLES30.glUniform3f(litShader.uniform("uEmissive"), 0f, 0f, 0f)
         drawGpuMesh(hangarPlatformMesh)
+        clearSurfaceTexture()
+        GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 0f)
 
         // 7. Marcas de fosa amarillas/negras y anillo de plataforma (localY = 0.065f, polygonOffset -2,-2, depthMask=false)
         GLES30.glEnable(GLES30.GL_POLYGON_OFFSET_FILL)
@@ -1554,7 +1629,13 @@ class FlightRenderer(
             AircraftType.STEALTH -> floatArrayOf(0.20f, 0.23f, 0.27f, 0.52f, 0.42f)
         }
 
-        // Fuselaje (uMaterialKind = 1 -> líneas de panel procedurales incluso en Bajo)
+        // Fuselaje (uMaterialKind = 1 -> líneas de panel + micro-grano metálico en Medio/Alto/Ultra)
+        val useMetalDetail = tier != QualityLevel.LOW
+        if (useMetalDetail) {
+            bindSurfaceTexture(textureLibrary.aircraftMetalTex, 1f, 1f)
+        } else {
+            clearSurfaceTexture()
+        }
         GLES30.glUniformMatrix4fv(litShader.uniform("uModel"), 1, false, modelMat, 0)
         GLES30.glUniform4f(litShader.uniform("uColor"), r, g, b, 1f)
         GLES30.glUniform1f(litShader.uniform("uMetallic"), metal)
@@ -1577,6 +1658,7 @@ class FlightRenderer(
                 drawGpuMesh(model.livery)
             }
             // Cabina de cristal reflectante (uMaterialKind = 2)
+            clearSurfaceTexture()
             GLES30.glUniform4f(litShader.uniform("uColor"), 0.08f, 0.16f, 0.26f, 0.92f)
             GLES30.glUniform1f(litShader.uniform("uMetallic"), 0.92f)
             GLES30.glUniform1f(litShader.uniform("uRoughness"), 0.08f)
@@ -1585,6 +1667,7 @@ class FlightRenderer(
         }
 
         // Tren de aterrizaje con compresión sutil de amortiguador en tierra
+        clearSurfaceTexture()
         if (state.gearPosition > 0.08f && !state.gearCollapsed) {
             val shock = if (state.onGround) (0.04f + (-state.verticalSpeedMs * 0.015f).coerceIn(0f, 0.08f)) else 0f
             Matrix.translateM(partMat, 0, modelMat, 0, 0f, (1f - state.gearPosition) * 0.9f + shock, 0f)
@@ -1596,8 +1679,11 @@ class FlightRenderer(
             drawGpuMesh(model.gear)
         }
 
-        // Superficies móviles (líneas de panel sutiles uMaterialKind = 1)
+        // Superficies móviles (líneas de panel + micro-grano metálico sutil uMaterialKind = 1)
         val meta = model.meta
+        if (useMetalDetail) {
+            bindSurfaceTexture(textureLibrary.aircraftMetalTex, 1f, 1f)
+        }
         GLES30.glUniform1f(litShader.uniform("uMetallic"), metal)
         GLES30.glUniform1f(litShader.uniform("uRoughness"), rough)
         GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 1f)
@@ -1609,6 +1695,7 @@ class FlightRenderer(
         drawControlSurface(model.rudder, 0f, meta.rudderPivotY, meta.rudderPivotZ, -state.rudder * 26f, 0f, 1f, 0f, 0.24f, 0.48f, 0.74f)
 
         // Hélice simple (Cessna/Hidroavión) o doble (Turbohélice AT-42) + disco blur translúcido a altas RPM
+        clearSurfaceTexture()
         GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 0f)
         if (model.prop != null) {
             val deg = Math.toDegrees(state.propAngleRad.toDouble()).toFloat()
