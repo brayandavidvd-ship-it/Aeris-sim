@@ -573,13 +573,17 @@ uniform mat4 uLightSpaceMatrixFar;
 out vec3 vLocalPos;
 out vec3 vWorldPos;
 out vec3 vNormal;
+out float vMatCode;
 out vec4 vLightPos;
 out vec4 vLightPosFar;
 void main() {
     vLocalPos = aPos;
     vec4 wp = uModel * vec4(aPos, 1.0);
     vWorldPos = wp.xyz;
-    vNormal = normalize(mat3(uModel) * aNormal);
+    float nLen = length(aNormal);
+    vMatCode = nLen;
+    vec3 unitN = aNormal / max(nLen, 0.0001);
+    vNormal = normalize(mat3(uModel) * unitN);
     vLightPos = uLightSpaceMatrix * wp;
     vLightPosFar = uLightSpaceMatrixFar * wp;
     gl_Position = uViewProj * wp;
@@ -591,6 +595,7 @@ precision highp float;
 in vec3 vLocalPos;
 in vec3 vWorldPos;
 in vec3 vNormal;
+in float vMatCode;
 in vec4 vLightPos;
 in vec4 vLightPosFar;
 
@@ -708,6 +713,25 @@ void main() {
             float grain = fract(sin(dot(floor(vLocalPos.xz * 3.5), vec2(12.9898, 78.233))) * 43758.5453);
             baseCol *= mix(0.82, 1.02, joint) * (0.94 + 0.10 * grain);
             rough = clamp(rough + (1.0 - joint) * 0.12, 0.35, 0.94);
+        }
+    } else if (uMaterialKind > 2.5 && uMaterialKind < 3.5) {
+        // Tren de aterrizaje multi-material en un solo batch (0 draw calls extra)
+        if (vMatCode < 1.5) {
+            baseCol = vec3(0.133, 0.149, 0.169); // Neumático goma mate #22262B
+            metal = 0.04;
+            rough = 0.88;
+        } else if (vMatCode < 2.5) {
+            baseCol = vec3(0.722, 0.761, 0.800); // Rin aluminio satinado #B8C2CC
+            metal = 0.80;
+            rough = 0.30;
+        } else if (vMatCode < 3.5) {
+            baseCol = vec3(0.498, 0.541, 0.588); // Montante/horquilla gris claro #7F8A96
+            metal = 0.45;
+            rough = 0.46;
+        } else {
+            baseCol = vec3(0.796, 0.831, 0.863); // Pistón oleo inferior brillante #CBD4DC
+            metal = 0.90;
+            rough = 0.18;
         }
     }
 
@@ -1037,10 +1061,13 @@ void main() {
         emissive = vec3(1.0, 0.80, 0.48) * lit * 1.15;
         float glassDark = isWall * wx * wy * 0.36;
         base *= (1.0 - glassDark);
-        // Baliza aérea roja parpadeante en azotea de rascacielos altos
-        if (vLocalPos.y > 140.0) {
-            float blink = step(0.55, sin(uTime * 3.0 + vTint * 12.0));
-            emissive += vec3(1.1, 0.18, 0.12) * blink;
+        // Pequeña baliza aérea mate (#C83E37) exclusivamente en la punta de la antena (sin teñir torre ni azotea)
+        bool onSpireA = (vLocalPos.y > 166.9 && vLocalPos.y < 169.0 && abs(vLocalPos.x) < 1.3 && abs(vLocalPos.z) < 1.3);
+        bool onSpireB = (vLocalPos.y > 224.9 && vLocalPos.y < 227.2 && abs(vLocalPos.x) < 1.4 && abs(vLocalPos.z) < 1.4);
+        if (onSpireA || onSpireB) {
+            float blink = step(0.50, sin(uTime * 2.8 + vTint * 12.0));
+            base = vec3(0.42, 0.14, 0.13);
+            emissive = vec3(0.784, 0.243, 0.216) * (0.28 + 0.58 * blink);
         }
     } else if (uKind > 1.5 && uKind < 2.5) {
         vec2 grid = abs(fract(vLocalPos.xz * 0.45) - 0.5);

@@ -203,7 +203,181 @@ class MeshBuilder {
 
     private fun push(x: Float, y: Float, z: Float, nx: Float, ny: Float, nz: Float) {
         data.add(x); data.add(y); data.add(z)
-        data.add(nx); data.add(ny); data.add(nz)
+        data.add(nx * normalScale); data.add(ny * normalScale); data.add(nz * normalScale)
+    }
+
+    private var normalScale: Float = 1f
+
+    private inline fun withMaterial(code: Float, block: () -> Unit) {
+        val prev = normalScale
+        normalScale = code
+        try {
+            block()
+        } finally {
+            normalScale = prev
+        }
+    }
+
+    /** Cilindro alineado al eje Y desplazado en (cx, cz), ideal para montantes y pistones oleo. */
+    private fun addStrutCylinderY(
+        cx: Float, cz: Float,
+        y0: Float, y1: Float,
+        rBottom: Float, rTop: Float,
+        segments: Int = 10
+    ) {
+        val step = (PI * 2.0 / segments).toFloat()
+        for (i in 0 until segments) {
+            val a0 = i * step
+            val a1 = (i + 1) * step
+            val c0 = cos(a0); val s0 = sin(a0)
+            val c1 = cos(a1); val s1 = sin(a1)
+            addQuad(
+                cx + c0 * rBottom, y0, cz + s0 * rBottom,
+                cx + c1 * rBottom, y0, cz + s1 * rBottom,
+                cx + c1 * rTop, y1, cz + s1 * rTop,
+                cx + c0 * rTop, y1, cz + s0 * rTop
+            )
+        }
+    }
+
+    /** Tira/brazo diagonal fino entre dos puntos (para tirantes de tren de aterrizaje). */
+    private fun addBrace(
+        x0: Float, y0: Float, z0: Float,
+        x1: Float, y1: Float, z1: Float,
+        halfThick: Float
+    ) {
+        val dx = x1 - x0; val dy = y1 - y0; val dz = z1 - z0
+        val len = sqrt(dx * dx + dy * dy + dz * dz)
+        if (len < 1e-4f) return
+        // Eje perpendicular horizontal sencillo para dar volumen 3D al tirante
+        val px = if (kotlin.math.abs(dy / len) < 0.9f) 0f else halfThick
+        val pz = if (kotlin.math.abs(dy / len) < 0.9f) halfThick else 0f
+        val py = halfThick * 0.65f
+        addQuad(x0 - px, y0 - py, z0 - pz, x1 - px, y1 - py, z1 - pz, x1 + px, y1 - py, z1 + pz, x0 + px, y0 - py, z0 + pz)
+        addQuad(x0 + px, y0 + py, z0 + pz, x1 + px, y1 + py, z1 + pz, x1 - px, y1 + py, z1 - pz, x0 - px, y0 + py, z0 - pz)
+        addQuad(x0 - px, y0 + py, z0 - pz, x1 - px, y1 + py, z1 - pz, x1 - px, y1 - py, z1 - pz, x0 - px, y0 - py, z0 - pz)
+        addQuad(x0 + px, y0 - py, z0 + pz, x1 + px, y1 - py, z1 + pz, x1 + px, y1 + py, z1 + pz, x0 + px, y0 + py, z0 + pz)
+    }
+
+    /** Anillo de revolución alrededor del eje X con normal estrictamente exterior. */
+    private fun addWheelRingX(
+        cx: Float, cy: Float, cz: Float,
+        x0: Float, r0: Float,
+        x1: Float, r1: Float,
+        segments: Int = 16
+    ) {
+        val step = (PI * 2.0 / segments).toFloat()
+        for (i in 0 until segments) {
+            val a0 = i * step
+            val a1 = (i + 1) * step
+            val c0 = cos(a0); val s0 = sin(a0)
+            val c1 = cos(a1); val s1 = sin(a1)
+            val p00y = cy + c0 * r0; val p00z = cz + s0 * r0
+            val p01y = cy + c1 * r0; val p01z = cz + s1 * r0
+            val p10y = cy + c0 * r1; val p10z = cz + s0 * r1
+            val p11y = cy + c1 * r1; val p11z = cz + s1 * r1
+            addQuad(x0, p00y, p00z, x0, p01y, p01z, x1, p11y, p11z, x1, p10y, p10z)
+        }
+    }
+
+    /** Disco plano perpendicular al eje X (side = -1f cara izquierda, +1f cara derecha). */
+    private fun addWheelDiscX(
+        x: Float, cy: Float, cz: Float,
+        radius: Float, side: Float,
+        segments: Int = 16
+    ) {
+        val step = (PI * 2.0 / segments).toFloat()
+        for (i in 0 until segments) {
+            val a0 = i * step
+            val a1 = (i + 1) * step
+            val y0 = cy + cos(a0) * radius; val z0 = cz + sin(a0) * radius
+            val y1 = cy + cos(a1) * radius; val z1 = cz + sin(a1) * radius
+            if (side < 0f) {
+                addTri(x, cy, cz, x, y1, z1, x, y0, z0)
+            } else {
+                addTri(x, cy, cz, x, y0, z0, x, y1, z1)
+            }
+        }
+    }
+
+    /**
+     * Rueda detallada de tren de aterrizaje (16 segmentos, chaflán, flanco, rin hundido y cubo metálico).
+     * Códigos de material en longitud de normal: 1=goma mate, 2=rin aluminio, 3=montante gris, 4=pistón brillante.
+     */
+    fun addDetailedWheelX(
+        cx: Float, cy: Float, cz: Float,
+        width: Float, radius: Float,
+        segments: Int = 16
+    ) {
+        val hw = width * 0.5f
+        val chamf = kotlin.math.min(hw * 0.24f, radius * 0.16f)
+        val rimR = radius * 0.56f
+        val hubR = rimR * 0.36f
+        val recess = hw * 0.26f
+        val innerX = hw - recess
+
+        // Neumático de goma mate (#22262B, mat = 1f)
+        withMaterial(1f) {
+            // Flanco izquierdo + chaflán + banda de rodadura + chaflán derecho + flanco derecho
+            addWheelRingX(cx, cy, cz, cx - hw, rimR, cx - hw, radius - chamf, segments)
+            addWheelRingX(cx, cy, cz, cx - hw, radius - chamf, cx - hw + chamf, radius, segments)
+            addWheelRingX(cx, cy, cz, cx - hw + chamf, radius, cx + hw - chamf, radius, segments)
+            addWheelRingX(cx, cy, cz, cx + hw - chamf, radius, cx + hw, radius - chamf, segments)
+            addWheelRingX(cx, cy, cz, cx + hw, radius - chamf, cx + hw, rimR, segments)
+        }
+
+        // Rin y cubo metálico hundido (#B8C2CC, mat = 2f)
+        withMaterial(2f) {
+            // Rebaje lateral del rin en ambas caras
+            addWheelRingX(cx, cy, cz, cx - hw, rimR, cx - innerX, rimR * 0.94f, segments)
+            addWheelRingX(cx, cy, cz, cx + innerX, rimR * 0.94f, cx + hw, rimR, segments)
+            // Disco hundido de llanta
+            addWheelDiscX(cx - innerX, cy, cz, rimR * 0.94f, side = -1f, segments = segments)
+            addWheelDiscX(cx + innerX, cy, cz, rimR * 0.94f, side = +1f, segments = segments)
+            // Tapa de cubo central ligeramente saliente para contraste visual
+            addWheelRingX(cx, cy, cz, cx - hw + recess * 0.45f, hubR, cx - innerX, hubR * 1.15f, segments)
+            addWheelDiscX(cx - hw + recess * 0.45f, cy, cz, hubR, side = -1f, segments = segments)
+            addWheelRingX(cx, cy, cz, cx + innerX, hubR * 1.15f, cx + hw - recess * 0.45f, hubR, segments)
+            addWheelDiscX(cx + hw - recess * 0.45f, cy, cz, hubR, side = +1f, segments = segments)
+        }
+    }
+
+    /** Conjunto completo de rueda + montante superior gris + pistón oleo inferior + horquilla y tirante diagonal. */
+    fun addGearLeg(
+        wheelX: Float, wheelY: Float, wheelZ: Float,
+        wheelWidth: Float, wheelRadius: Float,
+        strutX: Float, strutTopY: Float, strutZ: Float,
+        strutRadius: Float,
+        braceTargetX: Float = strutX,
+        braceTargetY: Float = strutTopY,
+        braceTargetZ: Float = strutZ + wheelRadius * 1.6f
+    ) {
+        addDetailedWheelX(wheelX, wheelY, wheelZ, wheelWidth, wheelRadius, segments = 16)
+        val pistonTopY = wheelY + (strutTopY - wheelY) * 0.46f
+        val collarY = pistonTopY + 0.04f
+
+        // Montante superior gris claro (#7F8A96, mat = 3f) + collarín + horquilla + tirante diagonal
+        withMaterial(3f) {
+            addStrutCylinderY(strutX, strutZ, pistonTopY, strutTopY, strutRadius, strutRadius * 1.06f, 10)
+            addStrutCylinderY(strutX, strutZ, pistonTopY - 0.03f, collarY, strutRadius * 1.24f, strutRadius * 1.24f, 10)
+            // Horquilla / soporte de eje conectando el pistón a los costados de la rueda
+            val axleOffset = wheelWidth * 0.5f + strutRadius * 0.45f
+            val forkSideX = if (kotlin.math.abs(strutX - wheelX) < 0.04f) wheelX - axleOffset else strutX
+            addBox(forkSideX, wheelY + wheelRadius * 0.14f, wheelZ, strutRadius * 0.65f, wheelRadius * 0.72f, strutRadius * 1.55f)
+            addBox((forkSideX + wheelX) * 0.5f, wheelY, wheelZ, kotlin.math.abs(forkSideX - wheelX) + strutRadius * 0.4f, strutRadius * 0.75f, strutRadius * 0.75f)
+            if (kotlin.math.abs(strutX - wheelX) < 0.04f) {
+                val forkOtherX = wheelX + axleOffset
+                addBox(forkOtherX, wheelY + wheelRadius * 0.14f, wheelZ, strutRadius * 0.65f, wheelRadius * 0.72f, strutRadius * 1.55f)
+                addBox((forkOtherX + wheelX) * 0.5f, wheelY, wheelZ, kotlin.math.abs(forkOtherX - wheelX) + strutRadius * 0.4f, strutRadius * 0.75f, strutRadius * 0.75f)
+            }
+            // Tirante diagonal hacia panza o ala
+            addBrace(strutX, pistonTopY + (strutTopY - pistonTopY) * 0.35f, strutZ, braceTargetX, braceTargetY, braceTargetZ, strutRadius * 0.42f)
+        }
+
+        // Pistón oleo inferior metálico brillante (#CBD4DC, mat = 4f)
+        withMaterial(4f) {
+            addStrutCylinderY(strutX, strutZ, wheelY, pistonTopY, strutRadius * 0.68f, strutRadius * 0.70f, 10)
+        }
     }
 
     fun build(): SimpleMesh = SimpleMesh(data.toFloatArray())
@@ -558,12 +732,11 @@ object ProceduralMeshFactory {
         val rud = MeshBuilder().apply { addBox(0f, 0.72f, 0.22f, 0.09f, 1.35f, 0.42f) }.build()
 
         val gear = MeshBuilder().apply {
-            addBox(0f, -0.88f, -1.95f, 0.11f, 0.90f, 0.11f)
-            addBox(0f, -1.32f, -1.95f, 0.22f, 0.42f, 0.42f)
-            addBox(-1.26f, -0.86f, 0.15f, 0.12f, 0.94f, 0.15f)
-            addBox(1.26f, -0.86f, 0.15f, 0.12f, 0.94f, 0.15f)
-            addBox(-1.28f, -1.32f, 0.15f, 0.26f, 0.46f, 0.46f)
-            addBox(1.28f, -1.32f, 0.15f, 0.26f, 0.46f, 0.46f)
+            // Morro (bottom = -1.53f, gearHeightM = 1.55f)
+            addGearLeg(0f, -1.32f, -1.95f, 0.22f, 0.21f, 0f, -0.43f, -1.95f, 0.055f, braceTargetX = 0f, braceTargetY = -0.43f, braceTargetZ = -1.45f)
+            // Tren principal (bottom = -1.55f)
+            addGearLeg(-1.28f, -1.32f, 0.15f, 0.26f, 0.23f, -1.16f, -0.39f, 0.15f, 0.062f, braceTargetX = -0.58f, braceTargetY = -0.34f, braceTargetZ = 0.15f)
+            addGearLeg(1.28f, -1.32f, 0.15f, 0.26f, 0.23f, 1.16f, -0.39f, 0.15f, 0.062f, braceTargetX = 0.58f, braceTargetY = -0.34f, braceTargetZ = 0.15f)
         }.build()
 
         val prop = MeshBuilder().apply {
@@ -651,11 +824,11 @@ object ProceduralMeshFactory {
         val elev = MeshBuilder().apply { addBox(0f, 0f, 0.18f, 3.6f, 0.08f, 0.38f) }.build()
         val rud = MeshBuilder().apply { addBox(0f, 0.78f, 0.22f, 0.10f, 1.45f, 0.45f) }.build()
         val gear = MeshBuilder().apply {
-            // Ruedas retráctiles en los flotadores
-            addBox(-1.60f, -1.66f, 0.25f, 0.26f, 0.38f, 0.38f)
-            addBox(1.60f, -1.66f, 0.25f, 0.26f, 0.38f, 0.38f)
-            addBox(-1.60f, -1.56f, -2.15f, 0.20f, 0.28f, 0.28f)
-            addBox(1.60f, -1.56f, -2.15f, 0.20f, 0.28f, 0.28f)
+            // Ruedas retráctiles detalladas en los flotadores (conservando altura exacta)
+            addGearLeg(-1.60f, -1.66f, 0.25f, 0.26f, 0.19f, -1.60f, -1.36f, 0.25f, 0.045f, braceTargetX = -1.60f, braceTargetY = -1.36f, braceTargetZ = 0.55f)
+            addGearLeg(1.60f, -1.66f, 0.25f, 0.26f, 0.19f, 1.60f, -1.36f, 0.25f, 0.045f, braceTargetX = 1.60f, braceTargetY = -1.36f, braceTargetZ = 0.55f)
+            addGearLeg(-1.60f, -1.56f, -2.15f, 0.20f, 0.14f, -1.60f, -1.34f, -2.15f, 0.036f, braceTargetX = -1.60f, braceTargetY = -1.34f, braceTargetZ = -1.90f)
+            addGearLeg(1.60f, -1.56f, -2.15f, 0.20f, 0.14f, 1.60f, -1.34f, -2.15f, 0.036f, braceTargetX = 1.60f, braceTargetY = -1.34f, braceTargetZ = -1.90f)
         }.build()
         val prop = MeshBuilder().apply {
             addTaperedCylinderZ(-0.40f, 0.06f, 0.06f, 0f, 0.15f, 0.27f, 0.27f, 0f, 14)
@@ -730,12 +903,9 @@ object ProceduralMeshFactory {
         val rud = MeshBuilder().apply { addBox(0f, 1.35f, 0.26f, 0.14f, 2.45f, 0.55f) }.build()
 
         val gear = MeshBuilder().apply {
-            addBox(0f, -1.25f, -3.95f, 0.18f, 1.25f, 0.18f)
-            addBox(0f, -1.86f, -3.95f, 0.34f, 0.52f, 0.52f)
-            addBox(-2.25f, -1.22f, 0.45f, 0.22f, 1.25f, 0.22f)
-            addBox(2.25f, -1.22f, 0.45f, 0.22f, 1.25f, 0.22f)
-            addBox(-2.25f, -1.86f, 0.45f, 0.42f, 0.62f, 0.62f)
-            addBox(2.25f, -1.86f, 0.45f, 0.42f, 0.62f, 0.62f)
+            addGearLeg(0f, -1.86f, -3.95f, 0.34f, 0.26f, 0f, -0.625f, -3.95f, 0.09f, braceTargetX = 0f, braceTargetY = -0.625f, braceTargetZ = -3.35f)
+            addGearLeg(-2.25f, -1.86f, 0.45f, 0.42f, 0.31f, -2.02f, -0.595f, 0.45f, 0.11f, braceTargetX = -1.20f, braceTargetY = -0.68f, braceTargetZ = 0.45f)
+            addGearLeg(2.25f, -1.86f, 0.45f, 0.42f, 0.31f, 2.02f, -0.595f, 0.45f, 0.11f, braceTargetX = 1.20f, braceTargetY = -0.68f, braceTargetZ = 0.45f)
         }.build()
 
         // Hélices de 4 palas para el AT-42
@@ -804,12 +974,9 @@ object ProceduralMeshFactory {
         val rud = MeshBuilder().apply { addBox(0f, 1.2f, 0.26f, 0.12f, 2.25f, 0.52f) }.build()
 
         val gear = MeshBuilder().apply {
-            addBox(0f, -1.18f, -3.8f, 0.16f, 1.15f, 0.16f)
-            addBox(0f, -1.72f, -3.8f, 0.30f, 0.48f, 0.48f)
-            addBox(-2.15f, -1.16f, 0.35f, 0.20f, 1.15f, 0.20f)
-            addBox(2.15f, -1.16f, 0.35f, 0.20f, 1.15f, 0.20f)
-            addBox(-2.15f, -1.72f, 0.35f, 0.38f, 0.56f, 0.56f)
-            addBox(2.15f, -1.72f, 0.35f, 0.38f, 0.56f, 0.56f)
+            addGearLeg(0f, -1.72f, -3.8f, 0.30f, 0.24f, 0f, -0.605f, -3.8f, 0.08f, braceTargetX = 0f, braceTargetY = -0.605f, braceTargetZ = -3.25f)
+            addGearLeg(-2.15f, -1.72f, 0.35f, 0.38f, 0.28f, -1.96f, -0.585f, 0.35f, 0.095f, braceTargetX = -1.15f, braceTargetY = -0.50f, braceTargetZ = 0.35f)
+            addGearLeg(2.15f, -1.72f, 0.35f, 0.38f, 0.28f, 1.96f, -0.585f, 0.35f, 0.095f, braceTargetX = 1.15f, braceTargetY = -0.50f, braceTargetZ = 0.35f)
         }.build()
 
         return ProceduralAircraftModel(
@@ -868,12 +1035,9 @@ object ProceduralMeshFactory {
         }.build()
 
         val gear = MeshBuilder().apply {
-            addBox(0f, -1.12f, -3.5f, 0.16f, 1.25f, 0.16f)
-            addBox(0f, -1.72f, -3.5f, 0.28f, 0.46f, 0.46f)
-            addBox(-1.75f, -1.12f, 1.3f, 0.18f, 1.25f, 0.18f)
-            addBox(1.75f, -1.12f, 1.3f, 0.18f, 1.25f, 0.18f)
-            addBox(-1.75f, -1.72f, 1.3f, 0.34f, 0.56f, 0.56f)
-            addBox(1.75f, -1.72f, 1.3f, 0.34f, 0.56f, 0.56f)
+            addGearLeg(0f, -1.72f, -3.5f, 0.28f, 0.23f, 0f, -0.495f, -3.5f, 0.08f, braceTargetX = 0f, braceTargetY = -0.495f, braceTargetZ = -2.95f)
+            addGearLeg(-1.75f, -1.72f, 1.3f, 0.34f, 0.28f, -1.58f, -0.495f, 1.3f, 0.09f, braceTargetX = -0.95f, braceTargetY = -0.35f, braceTargetZ = 1.3f)
+            addGearLeg(1.75f, -1.72f, 1.3f, 0.34f, 0.28f, 1.58f, -0.495f, 1.3f, 0.09f, braceTargetX = 0.95f, braceTargetY = -0.35f, braceTargetZ = 1.3f)
         }.build()
 
         val afterburner = MeshBuilder().apply {
@@ -929,12 +1093,9 @@ object ProceduralMeshFactory {
             addBox(1.9f, 0.9f, 0.22f, 0.10f, 1.45f, 0.40f)
         }.build()
         val gear = MeshBuilder().apply {
-            addBox(0f, -1.16f, -3.7f, 0.16f, 1.25f, 0.16f)
-            addBox(0f, -1.78f, -3.7f, 0.28f, 0.46f, 0.46f)
-            addBox(-2.0f, -1.16f, 1.4f, 0.18f, 1.25f, 0.18f)
-            addBox(2.0f, -1.16f, 1.4f, 0.18f, 1.25f, 0.18f)
-            addBox(-2.0f, -1.78f, 1.4f, 0.34f, 0.56f, 0.56f)
-            addBox(2.0f, -1.78f, 1.4f, 0.34f, 0.56f, 0.56f)
+            addGearLeg(0f, -1.78f, -3.7f, 0.28f, 0.23f, 0f, -0.535f, -3.7f, 0.08f, braceTargetX = 0f, braceTargetY = -0.535f, braceTargetZ = -3.15f)
+            addGearLeg(-2.0f, -1.78f, 1.4f, 0.34f, 0.28f, -1.82f, -0.535f, 1.4f, 0.09f, braceTargetX = -1.05f, braceTargetY = -0.36f, braceTargetZ = 1.4f)
+            addGearLeg(2.0f, -1.78f, 1.4f, 0.34f, 0.28f, 1.82f, -0.535f, 1.4f, 0.09f, braceTargetX = 1.05f, braceTargetY = -0.36f, braceTargetZ = 1.4f)
         }.build()
         val afterburner = MeshBuilder().apply {
             addTaperedCylinderZ(0f, 0.36f, 0.28f, 0f, 3.9f, 0.04f, 0.04f, 0f, 10)

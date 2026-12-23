@@ -424,35 +424,45 @@ class FlightPhysicsEngine(
                         val rollRateDegPerSec = -Math.toDegrees(state.angularVelocity.z.toDouble()).toFloat()
                         val pitchRateDegPerSec = Math.toDegrees(state.angularVelocity.x.toDouble()).toFloat()
 
-                        // Yugo giratorio: giro coordinado ágil (±38° alabeo, filtro pasa-bajos + amortiguación crítica)
-                        val rawTargetBankDeg = if (abs(input.roll) < 0.06f) 0f else (input.roll.coerceIn(-1f, 1f) * 38f)
-                        val bankFilterRate = if (abs(input.roll) >= 0.06f) 9.0f else 6.0f
-                        easyTargetBankFiltered += (rawTargetBankDeg - easyTargetBankFiltered) * min(1f, dt * bankFilterRate)
-                        cmdRoll = (0.078f * (easyTargetBankFiltered - state.rollDeg) - 0.17f * rollRateDegPerSec)
-                            .coerceIn(-0.92f, 0.92f)
+                        // Límite de alabeo ±44° escalado suavemente por agilidad para todos los aviones
+                        val agilityScale = 0.94f + ((spec.rollRateRad - 1.18f) / 2.47f).coerceIn(0f, 1f) * 0.10f
+                        val easyBankLimitDeg = 44f * agilityScale
+
+                        // Yugo giratorio: filtro exponencial rápido al presionar/arrastrar + amortiguación crítica al soltar
+                        val rawTargetBankDeg = if (abs(input.roll) < 0.06f) 0f else (input.roll.coerceIn(-1f, 1f) * easyBankLimitDeg)
+                        val bankFilterRate = if (abs(input.roll) >= 0.06f) 9.0f else 6.2f
+                        val bankAlpha = 1f - exp(-dt * bankFilterRate)
+                        easyTargetBankFiltered += (rawTargetBankDeg - easyTargetBankFiltered) * bankAlpha
+                        val rollKp = if (abs(input.roll) >= 0.06f) 0.108f else 0.100f
+                        val rollKd = 0.14f + (spec.rollRateRad - 1.2f).coerceAtLeast(0f) * 0.015f
+                        cmdRoll = (rollKp * (easyTargetBankFiltered - state.rollDeg) - rollKd * rollRateDegPerSec)
+                            .coerceIn(-1f, 1f)
                         if (abs(input.yaw) < 0.06f) {
-                            val bankNorm = (state.rollDeg / 38f).coerceIn(-1f, 1f)
-                            val rollInputCoupling = if (abs(input.roll) >= 0.06f) input.roll.coerceIn(-1f, 1f) * 0.13f else 0f
-                            cmdYaw = (cmdRoll * 0.25f + bankNorm * 0.08f + rollInputCoupling +
-                                Math.toDegrees(state.angularVelocity.y.toDouble()).toFloat() * 0.006f)
-                                .coerceIn(-0.55f, 0.55f)
+                            val bankNorm = (state.rollDeg / easyBankLimitDeg).coerceIn(-1f, 1f)
+                            val rollInputCoupling = if (abs(input.roll) >= 0.06f) input.roll.coerceIn(-1f, 1f) * 0.22f else 0f
+                            cmdYaw = (cmdRoll * 0.34f + bankNorm * 0.18f + rollInputCoupling +
+                                Math.toDegrees(state.angularVelocity.y.toDouble()).toFloat() * 0.008f)
+                                .coerceIn(-0.78f, 0.78f)
                         }
 
-                        // Botones verticales ▲/▼: cabeceo ágil (+16° subir / -13° bajar, seguro cerca del suelo) y auto-nivelado suave a 0°
-                        val liftCompDeg = (kotlin.math.abs(state.rollDeg) / 38f).coerceIn(0f, 1f) * 2.8f
+                        // Botones verticales ▲/▼: cabeceo ágil (+20° subir / -16° bajar, seguro <25 m AGL) y auto-nivelado suave a 0°
+                        val liftCompDeg = (abs(state.rollDeg) / easyBankLimitDeg).coerceIn(0f, 1f) * 3.2f
                         val rawTargetPitchDeg = when {
                             state.stallWarning -> -4.0f
-                            input.pitch > 0.08f -> (input.pitch.coerceIn(0f, 1f) * 16.0f) + liftCompDeg
+                            input.pitch > 0.08f -> (input.pitch.coerceIn(0f, 1f) * 20.0f) + liftCompDeg
                             input.pitch < -0.08f -> {
-                                val minSafePitch = if (state.altitudeAglM < 25f) 0f else -13.0f
-                                (input.pitch.coerceIn(-1f, 0f) * 13.0f).coerceAtLeast(minSafePitch)
+                                val minSafePitch = if (state.altitudeAglM < 25f) 0f else -16.0f
+                                (input.pitch.coerceIn(-1f, 0f) * 16.0f).coerceAtLeast(minSafePitch)
                             }
                             else -> liftCompDeg
                         }
-                        val pitchFilterRate = if (abs(input.pitch) > 0.08f) 9.5f else 5.8f
-                        easyTargetPitchFiltered += (rawTargetPitchDeg - easyTargetPitchFiltered) * min(1f, dt * pitchFilterRate)
-                        cmdPitch = (0.092f * (easyTargetPitchFiltered - state.pitchDeg) - 0.20f * pitchRateDegPerSec)
-                            .coerceIn(-0.85f, 0.85f)
+                        val pitchFilterRate = if (abs(input.pitch) > 0.08f) 8.0f else 5.5f
+                        val pitchAlpha = 1f - exp(-dt * pitchFilterRate)
+                        easyTargetPitchFiltered += (rawTargetPitchDeg - easyTargetPitchFiltered) * pitchAlpha
+                        val pitchKp = if (abs(input.pitch) > 0.08f) 0.115f else 0.095f
+                        val pitchKd = 0.20f + (spec.pitchRateRad - 0.9f).coerceAtLeast(0f) * 0.045f
+                        cmdPitch = (pitchKp * (easyTargetPitchFiltered - state.pitchDeg) - pitchKd * pitchRateDegPerSec)
+                            .coerceIn(-0.98f, 0.98f)
                     } else {
                         easyTargetBankFiltered = state.rollDeg
                         easyTargetPitchFiltered = state.pitchDeg
@@ -603,6 +613,17 @@ class FlightPhysicsEngine(
         state.velocity.y += tmpForceWorld.y * invMass * dt
         state.velocity.z += tmpForceWorld.z * invMass * dt
 
+        // Asistencia suave de velocidad vertical al mantener ▲/▼ en modo Fácil (sin afectar PA ni modo Realista)
+        if (easyFlightMode && !state.autopilotEnabled && inAir && airspeed > spec.stallSpeedMs * 0.9f) {
+            if (input.pitch > 0.08f && !state.stallWarning) {
+                val climbAssist = input.pitch.coerceIn(0f, 1f) * (7.5f + spec.cruiseSpeedMs * 0.045f)
+                state.velocity.y += (climbAssist - state.velocity.y).coerceAtLeast(0f) * (1f - exp(-dt * 2.4f))
+            } else if (input.pitch < -0.08f && state.altitudeAglM >= 25f) {
+                val sinkAssist = input.pitch.coerceIn(-1f, 0f) * (6.5f + spec.cruiseSpeedMs * 0.04f)
+                state.velocity.y += (sinkAssist - state.velocity.y).coerceAtMost(0f) * (1f - exp(-dt * 2.4f))
+            }
+        }
+
         // Respuesta rotacional con agilidad mejorada y amortiguación en modo Fácil
         val agility = upgrades.agilityMultiplier()
         val controlAuth = (airspeed / (spec.stallSpeedMs * 1.1f)).coerceIn(0.08f, 1.35f)
@@ -615,7 +636,8 @@ class FlightPhysicsEngine(
             val stability = upgrades.stabilityMultiplier() * (if (easyFlightMode) 1.35f else 1f)
             targetPitchRate -= aoaRad * 0.25f * stability
             targetYawRate -= sideslipRad * 0.65f * stability
-            targetYawRate -= sin(Math.toRadians(state.rollDeg.toDouble())).toFloat() * (9.81f / max(22f, airspeed)) * 0.85f
+            val turnCoordFactor = if (easyFlightMode && !state.autopilotEnabled) 0.85f * 1.7f else 0.85f
+            targetYawRate -= sin(Math.toRadians(state.rollDeg.toDouble())).toFloat() * (9.81f / max(22f, airspeed)) * turnCoordFactor
         }
 
         // Protección contra pérdida y barrena en modo Fácil

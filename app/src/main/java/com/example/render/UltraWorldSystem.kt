@@ -517,20 +517,22 @@ class UltraWorldSystem {
         addBox(12f, 23.6f, -6f, 8f, 2.4f, 7f)
     }.build()
 
-    /** Rascacielos A: base 36 × 36 m, altura ~165 m con retranqueos y antena. */
+    /** Rascacielos A: base 36 × 36 m, altura ~167 m con retranqueos, antena y baliza puntual en punta. */
     private fun createSkyscraperAMesh(): IndexedMesh = IndexedBuilder().apply {
         addBox(0f, 52f, 0f, 36f, 104f, 36f)
         addBox(0f, 120f, 0f, 28f, 34f, 28f)
         addBox(0f, 146f, 0f, 18f, 18f, 18f)
         addBox(0f, 160f, 0f, 2.0f, 14f, 2.0f)
+        addBox(0f, 167.8f, 0f, 1.8f, 1.6f, 1.8f)
     }.build()
 
-    /** Rascacielos B: base 44 × 40 m, altura ~220 m escalonado con aguja y baliza roja (>140 m). */
+    /** Rascacielos B: base 44 × 40 m, altura ~225 m escalonado con aguja y baliza puntual en punta. */
     private fun createSkyscraperBMesh(): IndexedMesh = IndexedBuilder().apply {
         addBox(0f, 65f, 0f, 44f, 130f, 40f)
         addBox(0f, 152f, 0f, 32f, 48f, 30f)
         addBox(0f, 190f, 0f, 20f, 28f, 20f)
         addBox(0f, 214f, 0f, 2.2f, 22f, 2.2f)
+        addBox(0f, 225.9f, 0f, 2.0f, 1.8f, 2.0f)
     }.build()
 
     /** Carretera base: 11 m ancho × 200 m largo (escalada en shader por length/200). */

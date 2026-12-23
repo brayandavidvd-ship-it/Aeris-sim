@@ -953,7 +953,7 @@ class ExampleUnitTest {
         for (i in 0 until 120 * 2) {
             physics.step(state, input, weather, 1f / 120f)
         }
-        assertTrue("Expected positive right bank <= 40° (got ${state.rollDeg})", state.rollDeg in 10f..40f)
+        assertTrue("Expected positive right bank <= 47° (got ${state.rollDeg})", state.rollDeg in 15f..47f)
         assertTrue("Expected coupled rudder in coordinated turn (got ${state.rudder})", state.rudder > 0f)
 
         // 2. Soltar yugo -> auto-nivelado suave hacia 0°
@@ -975,6 +975,32 @@ class ExampleUnitTest {
         input.mergeAxes()
         physics.step(state, input, weather, 1f / 120f)
         assertTrue("Expected ground-safe pitch command >= -0.05 near ground (got ${state.elevator})", state.elevator >= -0.05f)
+
+        // 4. Los 6 aviones giran y suben con agilidad en modo Fácil y se nivelan sin tambaleo
+        for (spec in AircraftCatalog.all) {
+            val p = FlightPhysicsEngine(spec).apply { easyFlightMode = true }
+            val s = FlightState()
+            val inp = ControlInput().apply { throttle = 0.80f }
+            p.resetOnAirfield(s, af, startAirborne = true)
+            val startHdg = s.headingDeg
+            inp.touchRoll = 1.0f
+            inp.touchPitch = 1.0f
+            inp.mergeAxes()
+            for (i in 0 until 120 * 2) {
+                p.step(s, inp, weather, 1f / 120f)
+            }
+            val hdgDelta = kotlin.math.abs((((s.headingDeg - startHdg) + 540f) % 360f) - 180f)
+            assertTrue("Expected agile bank on ${spec.type} (got ${s.rollDeg}°)", s.rollDeg in 22f..49f)
+            assertTrue("Expected noticeable heading turn on ${spec.type} (got $hdgDelta°)", hdgDelta > 10f)
+            assertTrue("Expected positive climb rate on ${spec.type} (got ${s.verticalSpeedMs} m/s)", s.verticalSpeedMs > 3.5f)
+            inp.touchRoll = 0f
+            inp.touchPitch = 0f
+            inp.mergeAxes()
+            for (i in 0 until 120 * 4) {
+                p.step(s, inp, weather, 1f / 120f)
+            }
+            assertTrue("Expected smooth re-level on ${spec.type} (got ${s.rollDeg}°)", kotlin.math.abs(s.rollDeg) < 7f)
+        }
     }
 
     private fun wrapAngleForTest(deg: Float): Float {

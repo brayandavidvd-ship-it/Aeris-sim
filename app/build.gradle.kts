@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.aerissim.qkzpvm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 13
-    versionName = "13.0"
+    versionCode = 14
+    versionName = "14.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
