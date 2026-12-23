@@ -15,6 +15,13 @@ enum class GameMode(val displayName: String, val subtitle: String, val combatOnl
     COMBAT("Combate", "Drones y globos en patrulla (munición infinita)", combatOnly = true)
 }
 
+data class ChecklistItem(
+    val id: String,
+    val title: String,
+    val detail: String,
+    val checked: Boolean = false
+)
+
 data class LandingScoreReport(
     val score: Int,
     val grade: String,
