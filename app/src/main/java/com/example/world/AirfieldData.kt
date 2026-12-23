@@ -3,6 +3,7 @@ package com.example.world
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.sin
 
 /**
@@ -241,19 +242,24 @@ object WorldAirfields {
         add(WorldLandmark(LandmarkKind.BRIDGE, -3600f, 1850f, 110f, 0.92f))
     }
 
-    /** Ruta de 10 aros aéreos desde Costa Sur hasta Sierra Norte. */
-    val raceRings: List<RaceRing> = listOf(
-        RaceRing(0, 0f, 110f, -1250f, 44f, 0f),
-        RaceRing(1, 220f, 170f, -1950f, 42f, -0.22f),
-        RaceRing(2, 620f, 230f, -2700f, 40f, -0.36f),
-        RaceRing(3, 1100f, 290f, -3500f, 40f, -0.38f),
-        RaceRing(4, 1520f, 340f, -4300f, 38f, -0.28f),
-        RaceRing(5, 1900f, 310f, -5050f, 38f, -0.34f),
-        RaceRing(6, 2150f, 270f, -5700f, 38f, -0.24f),
-        RaceRing(7, 2380f, 230f, -6250f, 40f, -0.45f),
-        RaceRing(8, 2560f, 185f, -6720f, 42f, -0.58f),
-        RaceRing(9, 2730f, 145f, -7150f, 45f, -0.60f)
-    )
+    /** Ruta de 10 aros aéreos desde Costa Sur hasta Sierra Norte, siempre sobre el terreno. */
+    val raceRings: List<RaceRing> by lazy {
+        listOf(
+            RaceRing(0, 0f, 110f, -1250f, 44f, 0f),
+            RaceRing(1, 220f, 170f, -1950f, 42f, -0.22f),
+            RaceRing(2, 620f, 230f, -2700f, 40f, -0.36f),
+            RaceRing(3, 1100f, 290f, -3500f, 40f, -0.38f),
+            RaceRing(4, 1520f, 340f, -4300f, 38f, -0.28f),
+            RaceRing(5, 1900f, 310f, -5050f, 38f, -0.34f),
+            RaceRing(6, 2150f, 270f, -5700f, 38f, -0.24f),
+            RaceRing(7, 2380f, 230f, -6250f, 40f, -0.45f),
+            RaceRing(8, 2560f, 185f, -6720f, 42f, -0.58f),
+            RaceRing(9, 2730f, 145f, -7150f, 45f, -0.60f)
+        ).map { ring ->
+            val minSafeY = WorldTerrainSampler.getSafeSurfaceHeight(ring.x, ring.z) + ring.radiusM + 45f
+            ring.copy(y = max(ring.y, minSafeY))
+        }
+    }
 
     fun byCode(code: String): Airfield = all.find { it.code == code } ?: costaSur
 

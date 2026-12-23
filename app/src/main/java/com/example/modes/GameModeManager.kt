@@ -15,13 +15,6 @@ enum class GameMode(val displayName: String, val subtitle: String, val combatOnl
     COMBAT("Combate", "Drones y globos en patrulla (munición infinita)", combatOnly = true)
 }
 
-data class ChecklistItem(
-    val id: String,
-    val title: String,
-    val detail: String,
-    val checked: Boolean = false
-)
-
 data class LandingScoreReport(
     val score: Int,
     val grade: String,
@@ -42,17 +35,6 @@ data class ModeUiState(
     val tutorialHint: String = "",
     val emergencyBanner: String? = null
 )
-
-object TakeoffChecklistFactory {
-    fun initial(): List<ChecklistItem> = listOf(
-        ChecklistItem("lights", "Luces de navegación", "Encender luces de punta de ala y estrobos"),
-        ChecklistItem("flaps", "Flaps de despegue", "Configurar flaps en posición 50%"),
-        ChecklistItem("gear", "Tren de aterrizaje", "Confirmar tren bajado y bloqueado"),
-        ChecklistItem("brakes", "Frenos de estacionamiento", "Liberar frenos antes de dar gases"),
-        ChecklistItem("atc", "Autorización ATC", "Solicitar permiso de despegue a la torre"),
-        ChecklistItem("throttle", "Potencia de despegue", "Avanzar palanca de gases al 100%")
-    )
-}
 
 /**
  * Evaluador de modos de juego: puntuación de aterrizaje, progreso en carrera por aros,
@@ -106,12 +88,22 @@ class GameModeEvaluator {
         return dist <= ring.radiusM * 1.15f
     }
 
-    fun tutorialHint(stepIndex: Int): String =
-        tutorialSteps[stepIndex.coerceIn(0, tutorialSteps.lastIndex)]
+    fun tutorialHint(stepIndex: Int, easyMode: Boolean = false): String {
+        val idx = stepIndex.coerceIn(0, tutorialSteps.lastIndex)
+        return if (idx == 0 && easyMode) {
+            "Paso 1/5: Libera el freno y sube la palanca de gases."
+        } else {
+            tutorialSteps[idx]
+        }
+    }
 
-    fun updateTutorialStep(state: FlightState, step: Int): Int {
+    fun updateTutorialStep(state: FlightState, step: Int, easyMode: Boolean = false): Int {
         return when (step) {
-            0 -> if (state.brakes < 0.1f && state.flaps >= 0.4f) 1 else 0
+            0 -> if (easyMode) {
+                if (state.brakes < 0.1f && state.throttle > 0.25f) 1 else 0
+            } else {
+                if (state.brakes < 0.1f && state.flaps >= 0.4f) 1 else 0
+            }
             1 -> if (state.throttle >= 0.78f) 2 else 1
             2 -> if (!state.onGround && state.altitudeAglM > 12f) 3 else 2
             3 -> if (state.position.y > 100f && state.gearTarget < 0.5f) 4 else 3

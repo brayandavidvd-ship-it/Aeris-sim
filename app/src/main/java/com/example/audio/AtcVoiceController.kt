@@ -2,6 +2,7 @@ package com.example.audio
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import com.example.world.WeatherPreset
 import java.util.Locale
 
 /**
@@ -36,8 +37,17 @@ class AtcVoiceController(context: Context) : TextToSpeech.OnInitListener {
         tts?.speak(message, mode, null, "aeris_atc_$now")
     }
 
-    fun announceTakeoffClearance(airfieldName: String, headingDeg: Int) {
-        speakAtc("Torre $airfieldName, autorizado a despegar, rumbo $headingDeg, viento en calma.", flush = true)
+    fun announceTakeoffClearance(
+        airfieldName: String,
+        headingDeg: Int,
+        weatherPreset: WeatherPreset? = null
+    ) {
+        val windDesc = when (weatherPreset) {
+            WeatherPreset.STORM -> "viento fuerte, precaución por turbulencia"
+            WeatherPreset.CLOUDY -> "viento moderado"
+            WeatherPreset.CLEAR, null -> "viento en calma"
+        }
+        speakAtc("Torre $airfieldName, autorizado a despegar, rumbo $headingDeg, $windDesc.", flush = true)
     }
 
     fun announceLandingClearance(airfieldName: String) {

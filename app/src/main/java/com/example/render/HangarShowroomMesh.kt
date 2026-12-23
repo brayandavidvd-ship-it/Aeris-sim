@@ -38,8 +38,8 @@ object HangarShowroomFactory {
 
     const val FLOOR_Y = 0.000f
     const val PLATFORM_TOP_Y = 0.025f
-    const val MARKINGS_Y = 0.038f
-    const val SHADOW_BLOB_Y = 0.050f
+    const val MARKINGS_Y = 0.040f
+    const val SHADOW_BLOB_Y = 0.055f
 
     fun createHangarShowroom(): HangarShowroomModel {
         val floorBuilder = MeshBuilder().apply {

@@ -15,12 +15,10 @@ import com.example.input.ExternalInputHandler
 import com.example.input.GamepadMapping
 import com.example.input.HapticFeedbackController
 import com.example.input.TiltController
-import com.example.modes.ChecklistItem
 import com.example.modes.CombatSystem
 import com.example.modes.GameMode
 import com.example.modes.GameModeEvaluator
 import com.example.modes.ModeUiState
-import com.example.modes.TakeoffChecklistFactory
 import com.example.physics.AircraftCatalog
 import com.example.physics.AircraftType
 import com.example.physics.AircraftUpgrades
@@ -51,6 +49,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.atan2
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -89,6 +88,22 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
 
     @Volatile private var cannonHeld = false
     @Volatile private var currentTimeScale = 1
+    @Volatile private var landingPointsAwardedForCurrentSession = false
+    @Volatile private var hasAwardedLandingSinceTakeoff = false
+    private var airborneTimeSec = 0f
+    private val pendingGlActions = ConcurrentLinkedQueue<() -> Unit>()
+
+    private fun enqueueGlAction(action: () -> Unit) {
+        pendingGlActions.add(action)
+    }
+
+    private fun awardCinematicLandingPointsOnce() {
+        if (!landingPointsAwardedForCurrentSession) {
+            landingPointsAwardedForCurrentSession = true
+            hasAwardedLandingSinceTakeoff = true
+            awardFlightPoints(120)
+        }
+    }
 
     private val prevState = FlightState()
     private val currState = FlightState()
@@ -107,9 +122,6 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _modeState = MutableStateFlow(ModeUiState())
     val modeState: StateFlow<ModeUiState> = _modeState.asStateFlow()
-
-    private val _checklist = MutableStateFlow(TakeoffChecklistFactory.initial())
-    val checklist: StateFlow<List<ChecklistItem>> = _checklist.asStateFlow()
 
     private val _inMenu = MutableStateFlow(true)
     val inMenu: StateFlow<Boolean> = _inMenu.asStateFlow()
@@ -147,9 +159,6 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _showMap = MutableStateFlow(false)
     val showMap: StateFlow<Boolean> = _showMap.asStateFlow()
-
-    private val _showChecklist = MutableStateFlow(false)
-    val showChecklist: StateFlow<Boolean> = _showChecklist.asStateFlow()
 
     private val _replayActive = MutableStateFlow(false)
     val replayActive: StateFlow<Boolean> = _replayActive.asStateFlow()
@@ -269,13 +278,17 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun onGlFrameUpdate(frameDt: Float, outRenderState: FlightState) {
+        while (true) {
+            val action = pendingGlActions.poll() ?: break
+            action()
+        }
         if (input.requestToggleAutopilot) {
             input.requestToggleAutopilot = false
-            toggleAutopilot()
+            toggleAutopilotOnGl()
         }
         if (input.requestNextCamera) {
             input.requestNextCamera = false
-            cycleCamera()
+            cycleCameraOnGl()
         }
         if (input.requestPause) {
             input.requestPause = false
@@ -297,7 +310,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        if (_inMenu.value || _showPauseDialog.value) {
+        if (_inMenu.value || _showPauseDialog.value || _isLoading.value) {
             audioEngine.paused = true
             if (_inMenu.value) airTraffic.update(frameDt)
             outRenderState.copyFrom(currState)
@@ -335,6 +348,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             wasTakeoffCineActive = currState.cinematicTakeoffActive
 
             if (wasLandingCineActive && !currState.cinematicLandingActive && currState.cinematicLandingCompleted) {
+                awardCinematicLandingPointsOnce()
                 showLandingToast(physics.cinematicLanding.lastToastSummary)
             }
             wasLandingCineActive = currState.cinematicLandingActive
@@ -343,11 +357,21 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
                 atcController.speakAtc(msg, flush = false)
             }
 
+            if (!currState.onGround && !currState.onWater) {
+                airborneTimeSec += fixedDt
+                if (currState.altitudeAglM >= 30f || airborneTimeSec >= 15f) {
+                    hasAwardedLandingSinceTakeoff = false
+                }
+            } else {
+                airborneTimeSec = 0f
+            }
+
             if (physics.touchdownEvent) {
                 resetTimeScaleInternal("aterrizaje")
                 haptics.pulseTouchdown((kotlin.math.abs(physics.touchdownVerticalSpeedMs) / 7f).coerceIn(0.2f, 1f))
                 val report = modeEvaluator.evaluateLanding(currState, physics.touchdownVerticalSpeedMs)
-                if (report != null) {
+                if (report != null && !hasAwardedLandingSinceTakeoff) {
+                    hasAwardedLandingSinceTakeoff = true
                     val bonusPts = (report.score / 2).coerceAtLeast(15)
                     awardFlightPoints(bonusPts)
                     if (report.score > _settings.value.bestLandingScore) {
@@ -437,8 +461,15 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun awardFlightPoints(amount: Int) {
         if (amount <= 0) return
-        val cur = _settings.value
-        updateSettings(cur.copy(flightPoints = cur.flightPoints + amount))
+        var latest: PersistedSettings? = null
+        _settings.update { cur ->
+            cur.copy(flightPoints = cur.flightPoints + amount).also { latest = it }
+        }
+        latest?.let { updated ->
+            viewModelScope.launch {
+                settingsRepo.save(updated)
+            }
+        }
     }
 
     private fun updateGameModes(dt: Float) {
@@ -470,14 +501,15 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             }
             GameMode.TUTORIAL -> {
                 if (!m.tutorialCompleted) {
-                    val nextStep = modeEvaluator.updateTutorialStep(currState, m.tutorialStepIndex)
+                    val easy = _settings.value.easyFlightMode
+                    val nextStep = modeEvaluator.updateTutorialStep(currState, m.tutorialStepIndex, easyMode = easy)
                     if (nextStep != m.tutorialStepIndex) {
                         val done = nextStep >= 5
                         _modeState.update {
                             it.copy(
                                 tutorialStepIndex = nextStep,
                                 tutorialCompleted = done,
-                                tutorialHint = if (done) "¡Tutorial completado!" else modeEvaluator.tutorialHint(nextStep)
+                                tutorialHint = if (done) "¡Tutorial completado!" else modeEvaluator.tutorialHint(nextStep, easyMode = easy)
                             )
                         }
                         if (done) {
@@ -650,6 +682,12 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             else -> 1
         }
         if (next > 1) {
+            if (_modeState.value.activeMode == GameMode.RING_RACE) {
+                currentTimeScale = 1
+                _timeScale.value = 1
+                showTimeScaleNotice("Velocidad normal obligatoria en carrera")
+                return
+            }
             if (currState.onGround || currState.onWater || currState.altitudeAglM < 180f) {
                 val msg = "Sube a 180 m sobre el suelo para 2x/3x"
                 showTimeScaleNotice(msg)
@@ -739,6 +777,9 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         physics.cinematicLanding.cancel()
         wasTakeoffCineActive = false
         wasLandingCineActive = false
+        landingPointsAwardedForCurrentSession = false
+        hasAwardedLandingSinceTakeoff = false
+        airborneTimeSec = 0f
         currState.cinematicTakeoffActive = false
         currState.cinematicLandingCompleted = false
         currState.cinematicLandingActive = false
@@ -749,7 +790,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         } else if (mode == GameMode.COMBAT) {
             atcController.speakAtc("Modo combate activo. Drones y globos en patrulla frente a ${af.name}.", flush = true)
         } else {
-            atcController.announceTakeoffClearance(af.name, af.headingDeg.toInt())
+            atcController.announceTakeoffClearance(af.name, af.headingDeg.toInt(), weather.preset)
         }
     }
 
@@ -806,6 +847,9 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         val startAirborne = !_inMenu.value && (m == GameMode.LANDING_CHALLENGE || m == GameMode.EMERGENCY || m == GameMode.COMBAT)
         input.resetFlightControls(initialThrottle = if (startAirborne) 0.65f else 0f)
         physicsAccum = 0f
+        landingPointsAwardedForCurrentSession = false
+        hasAwardedLandingSinceTakeoff = false
+        airborneTimeSec = 0f
         replayBuffer.clear()
         physics.resetOnAirfield(currState, af, startAirborne = startAirborne)
         prevState.copyFrom(currState)
@@ -868,15 +912,22 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
             renderer.combatModeActive = false
         }
 
+        if (mode == GameMode.RING_RACE) {
+            currentTimeScale = 1
+            _timeScale.value = 1
+        }
         _modeState.value = ModeUiState(
             activeMode = mode,
             tutorialStepIndex = 0,
-            tutorialHint = if (mode == GameMode.TUTORIAL) modeEvaluator.tutorialHint(0) else "",
+            tutorialHint = if (mode == GameMode.TUTORIAL) modeEvaluator.tutorialHint(0, easyMode = _settings.value.easyFlightMode) else "",
             tutorialCompleted = _settings.value.tutorialCompleted
         )
         if (resetNow) {
             input.resetFlightControls(initialThrottle = if (startAirborne) 0.65f else 0f)
             physicsAccum = 0f
+            landingPointsAwardedForCurrentSession = false
+            hasAwardedLandingSinceTakeoff = false
+            airborneTimeSec = 0f
             replayBuffer.clear()
             physics.resetOnAirfield(currState, af, startAirborne = startAirborne)
             prevState.copyFrom(currState)
@@ -900,7 +951,6 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         cannonHeld = false
         if (opening) {
             _showMap.value = false
-            _showChecklist.value = false
             _showLandingPicker.value = false
         }
     }
@@ -918,7 +968,6 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     fun returnToMainMenu() {
         _showPauseDialog.value = false
         _showMap.value = false
-        _showChecklist.value = false
         _showLandingPicker.value = false
         _showSettings.value = false
         _showUpgrades.value = false
@@ -932,6 +981,9 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         physics.cinematicLanding.cancel()
         wasTakeoffCineActive = false
         wasLandingCineActive = false
+        landingPointsAwardedForCurrentSession = false
+        hasAwardedLandingSinceTakeoff = false
+        airborneTimeSec = 0f
         combatSystem.stop()
         renderer.combatModeActive = false
         val af = WorldAirfields.byCode(_settings.value.selectedAirfieldCode)
@@ -969,58 +1021,62 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     // ---------- Asistentes de despegue y aterrizaje (Modo Fácil) ----------
 
     fun triggerAutoTakeoff() {
-        if (physics.cinematicTakeoff.active) {
-            physics.cinematicTakeoff.cancel()
-            currState.cinematicTakeoffActive = false
-            currState.assistPhase = AssistPhase.NONE
-            wasTakeoffCineActive = false
-            atcController.speakAtc("Asistente de despegue cancelado.", flush = false)
-        } else {
-            val af = WorldAirfields.nearestAirfield(currState.absPosX, currState.absPosZ)
-            val nearDistM = WorldAirfields.distanceToDouble(af, currState.absPosX, currState.absPosZ)
-            if (!com.example.physics.CinematicTakeoffController.isTakeoffAllowed(currState.altitudeAglM, nearDistM)) {
-                return
+        enqueueGlAction {
+            if (physics.cinematicTakeoff.active) {
+                physics.cinematicTakeoff.cancel()
+                currState.cinematicTakeoffActive = false
+                currState.assistPhase = AssistPhase.NONE
+                wasTakeoffCineActive = false
+                atcController.speakAtc("Asistente de despegue cancelado.", flush = false)
+            } else {
+                val af = WorldAirfields.nearestAirfield(currState.absPosX, currState.absPosZ)
+                val nearDistM = WorldAirfields.distanceToDouble(af, currState.absPosX, currState.absPosZ)
+                if (!com.example.physics.CinematicTakeoffController.isTakeoffAllowed(currState.altitudeAglM, nearDistM)) {
+                    return@enqueueGlAction
+                }
+                input.parkingBrake = false
+                input.brakesHeld = false
+                input.throttle = 0f
+                input.pitch = 0f
+                input.roll = 0f
+                input.yaw = 0f
+                input.trimPitch = 0f
+                input.flapsStep = 1
+                input.gearTargetDown = true
+                currState.parkingBrake = false
+                currState.brakes = 0f
+                currState.assistTargetAirfieldCode = af.code
+                currState.assistPhase = AssistPhase.NONE
+                currState.autoLandPhase = AutoLandPhase.NONE
+                currState.autopilotEnabled = false
+                currentTimeScale = 1
+                _timeScale.value = 1
+                physics.cinematicTakeoff.start(currState, af, physics.spec)
+                prevState.copyFrom(currState)
+                renderer.syncStateImmediately(currState)
+                wasTakeoffCineActive = true
+                atcController.speakAtc("Despegue automático iniciado.", flush = false)
             }
-            input.parkingBrake = false
-            input.brakesHeld = false
-            input.throttle = 0f
-            input.pitch = 0f
-            input.roll = 0f
-            input.yaw = 0f
-            input.trimPitch = 0f
-            input.flapsStep = 1
-            input.gearTargetDown = true
-            currState.parkingBrake = false
-            currState.brakes = 0f
-            currState.assistTargetAirfieldCode = af.code
-            currState.assistPhase = AssistPhase.NONE
-            currState.autoLandPhase = AutoLandPhase.NONE
-            currState.autopilotEnabled = false
-            currentTimeScale = 1
-            _timeScale.value = 1
-            physics.cinematicTakeoff.start(currState, af, physics.spec)
-            prevState.copyFrom(currState)
-            renderer.syncStateImmediately(currState)
-            wasTakeoffCineActive = true
-            atcController.speakAtc("Despegue automático iniciado.", flush = false)
+            pushTelemetrySnapshot()
         }
-        pushTelemetrySnapshot()
     }
 
     fun triggerAutoLanding() {
-        if (currState.assistPhase == AssistPhase.AUTO_LANDING || physics.cinematicLanding.active) {
-            currState.assistPhase = AssistPhase.NONE
-            currState.autoLandPhase = AutoLandPhase.NONE
-            if (physics.cinematicLanding.active) {
-                physics.cinematicLanding.cancel()
-                currState.cinematicLandingActive = false
-                currState.cinematicPhaseLabel = ""
-                wasLandingCineActive = false
+        enqueueGlAction {
+            if (currState.assistPhase == AssistPhase.AUTO_LANDING || physics.cinematicLanding.active) {
+                currState.assistPhase = AssistPhase.NONE
+                currState.autoLandPhase = AutoLandPhase.NONE
+                if (physics.cinematicLanding.active) {
+                    physics.cinematicLanding.cancel()
+                    currState.cinematicLandingActive = false
+                    currState.cinematicPhaseLabel = ""
+                    wasLandingCineActive = false
+                }
+                atcController.speakAtc("Asistente de aterrizaje cancelado.", flush = false)
+                pushTelemetrySnapshot()
+            } else {
+                _showLandingPicker.value = true
             }
-            atcController.speakAtc("Asistente de aterrizaje cancelado.", flush = false)
-            pushTelemetrySnapshot()
-        } else {
-            _showLandingPicker.value = true
         }
     }
 
@@ -1029,51 +1085,60 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startAutoLandingAt(code: String) {
-        val af = WorldAirfields.byCode(code)
         _showLandingPicker.value = false
-        currState.assistTargetAirfieldCode = af.code
-        currState.assistPhase = AssistPhase.AUTO_LANDING
-        currState.autoLandPhase = AutoLandPhase.CRUISE_CLIMB
-        currState.autopilotEnabled = false
-        currState.cinematicLandingCompleted = false
-        currState.cinematicLandingActive = false
-        currState.cinematicPhaseLabel = ""
-        val hdg = WorldAirfields.bearingDeg(
-            currState.absPosX,
-            currState.absPosZ,
-            af.centerX.toDouble(),
-            af.centerZ.toDouble()
-        ).roundToInt()
-        val distM = WorldAirfields.distanceToDouble(af, currState.absPosX, currState.absPosZ)
-        if (distM < 1500.0 && currentTimeScale > 1) {
-            currentTimeScale = 1
-            _timeScale.value = 1
+        landingPointsAwardedForCurrentSession = false
+        enqueueGlAction {
+            val af = WorldAirfields.byCode(code)
+            currState.assistTargetAirfieldCode = af.code
+            currState.assistPhase = AssistPhase.AUTO_LANDING
+            currState.autoLandPhase = AutoLandPhase.CRUISE_CLIMB
+            currState.autopilotEnabled = false
+            currState.cinematicLandingCompleted = false
+            currState.cinematicLandingActive = false
+            currState.cinematicPhaseLabel = ""
+            val hdg = WorldAirfields.bearingDeg(
+                currState.absPosX,
+                currState.absPosZ,
+                af.centerX.toDouble(),
+                af.centerZ.toDouble()
+            ).roundToInt()
+            val distM = WorldAirfields.distanceToDouble(af, currState.absPosX, currState.absPosZ)
+            if (distM < 1500.0 && currentTimeScale > 1) {
+                currentTimeScale = 1
+                _timeScale.value = 1
+            }
+            atcController.speakAtc("Aterrizaje automático hacia ${af.name}, rumbo $hdg grados.", flush = true)
+            pushTelemetrySnapshot()
         }
-        atcController.speakAtc("Aterrizaje automático hacia ${af.name}, rumbo $hdg grados.", flush = true)
-        pushTelemetrySnapshot()
     }
 
     fun skipActiveCinematic() {
-        if (physics.cinematicTakeoff.active) {
-            val af = physics.cinematicTakeoff.skipToComplete(currState) ?: return
-            input.throttle = currState.throttle
-            input.brakesHeld = false
-            input.parkingBrake = false
-            input.flapsStep = 0
-            input.gearTargetDown = physics.spec.isAmphibious
-            wasTakeoffCineActive = false
-            prevState.copyFrom(currState)
-            renderer.syncStateImmediately(currState)
-            _cameraMode.value = CameraMode.ORBIT
-            renderer.cameraMode = CameraMode.ORBIT
-            atcController.speakAtc("Despegue completado desde ${af.name}.", flush = false)
-            pushTelemetrySnapshot()
-            return
+        enqueueGlAction {
+            if (physics.cinematicTakeoff.active) {
+                val af = physics.cinematicTakeoff.skipToComplete(currState) ?: return@enqueueGlAction
+                input.throttle = currState.throttle
+                input.brakesHeld = false
+                input.parkingBrake = false
+                input.flapsStep = 0
+                input.gearTargetDown = physics.spec.isAmphibious
+                wasTakeoffCineActive = false
+                prevState.copyFrom(currState)
+                renderer.syncStateImmediately(currState)
+                _cameraMode.value = CameraMode.ORBIT
+                renderer.cameraMode = CameraMode.ORBIT
+                atcController.speakAtc("Despegue completado desde ${af.name}.", flush = false)
+                pushTelemetrySnapshot()
+                return@enqueueGlAction
+            }
+            skipCinematicLandingOnGl()
         }
-        skipCinematicLanding()
     }
 
     fun skipCinematicLanding() {
+        enqueueGlAction { skipCinematicLandingOnGl() }
+    }
+
+    private fun skipCinematicLandingOnGl() {
         val af = physics.cinematicLanding.skipToComplete(currState) ?: return
         input.throttle = 0f
         input.brakesHeld = false
@@ -1083,15 +1148,18 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         wasLandingCineActive = false
         prevState.copyFrom(currState)
         renderer.syncStateImmediately(currState)
+        awardCinematicLandingPointsOnce()
         showLandingToast(physics.cinematicLanding.lastToastSummary)
         atcController.speakAtc("Aterrizaje completado en ${af.name}.", flush = false)
         pushTelemetrySnapshot()
     }
 
     fun dismissCinematicLandingCompleted() {
-        currState.cinematicLandingCompleted = false
         dismissLandingToast()
-        pushTelemetrySnapshot()
+        enqueueGlAction {
+            currState.cinematicLandingCompleted = false
+            pushTelemetrySnapshot()
+        }
     }
 
     // ---------- Mejoras por aeronave (niveles 1–5) ----------
@@ -1129,6 +1197,10 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cycleCamera() {
+        enqueueGlAction { cycleCameraOnGl() }
+    }
+
+    private fun cycleCameraOnGl() {
         val nearAf = WorldAirfields.nearestAirfield(currState.absPosX, currState.absPosZ)
         val towerOk = WorldAirfields.distanceToDouble(nearAf, currState.absPosX, currState.absPosZ) <= 5000.0
         val modes = CameraMode.entries.filter { it != CameraMode.TOWER || towerOk }
@@ -1139,14 +1211,16 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectCameraMode(mode: CameraMode) {
-        if (mode == CameraMode.TOWER) {
-            val nearAf = WorldAirfields.nearestAirfield(currState.absPosX, currState.absPosZ)
-            if (WorldAirfields.distanceToDouble(nearAf, currState.absPosX, currState.absPosZ) > 5000.0) {
-                return
+        enqueueGlAction {
+            if (mode == CameraMode.TOWER) {
+                val nearAf = WorldAirfields.nearestAirfield(currState.absPosX, currState.absPosZ)
+                if (WorldAirfields.distanceToDouble(nearAf, currState.absPosX, currState.absPosZ) > 5000.0) {
+                    return@enqueueGlAction
+                }
             }
+            _cameraMode.value = mode
+            renderer.cameraMode = mode
         }
-        _cameraMode.value = mode
-        renderer.cameraMode = mode
     }
 
     fun setCamera(mode: CameraMode) = selectCameraMode(mode)
@@ -1165,45 +1239,62 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     fun setThrottle(value: Float) {
         if (currentTimeScale > 1) return
         val v = value.coerceIn(0f, 1f)
-        input.throttle = v
-        if (v > 0.10f && (input.parkingBrake || currState.parkingBrake)) {
-            input.parkingBrake = false
-            currState.parkingBrake = false
+        enqueueGlAction {
+            if (currentTimeScale > 1) return@enqueueGlAction
+            input.throttle = v
+            if (v > 0.10f && (input.parkingBrake || currState.parkingBrake)) {
+                input.parkingBrake = false
+                currState.parkingBrake = false
+            }
         }
     }
 
     fun cycleFlaps() {
-        if (currentTimeScale > 1) return
-        input.flapsStep = (input.flapsStep + 1) % 3
-        pushTelemetrySnapshot()
+        enqueueGlAction {
+            if (currentTimeScale > 1) return@enqueueGlAction
+            input.flapsStep = (input.flapsStep + 1) % 3
+            pushTelemetrySnapshot()
+        }
     }
 
     fun toggleGear() {
-        if (currentTimeScale > 1) return
-        input.gearTargetDown = !input.gearTargetDown
-        pushTelemetrySnapshot()
+        enqueueGlAction {
+            if (currentTimeScale > 1) return@enqueueGlAction
+            input.gearTargetDown = !input.gearTargetDown
+            pushTelemetrySnapshot()
+        }
     }
 
     fun toggleParkingBrake() {
-        if (currentTimeScale > 1) return
-        val next = !currState.parkingBrake
-        input.parkingBrake = next
-        currState.parkingBrake = next
-        if (!next) input.brakesHeld = false
-        pushTelemetrySnapshot()
+        enqueueGlAction {
+            if (currentTimeScale > 1) return@enqueueGlAction
+            val next = !currState.parkingBrake
+            input.parkingBrake = next
+            currState.parkingBrake = next
+            if (!next) input.brakesHeld = false
+            pushTelemetrySnapshot()
+        }
     }
 
     fun setBrakes(held: Boolean) {
-        if (currentTimeScale > 1) return
-        input.brakesHeld = held
+        enqueueGlAction {
+            if (currentTimeScale > 1) return@enqueueGlAction
+            input.brakesHeld = held
+        }
     }
 
     fun toggleLights() {
-        input.lightsOn = !input.lightsOn
-        pushTelemetrySnapshot()
+        enqueueGlAction {
+            input.lightsOn = !input.lightsOn
+            pushTelemetrySnapshot()
+        }
     }
 
     fun toggleAutopilot() {
+        enqueueGlAction { toggleAutopilotOnGl() }
+    }
+
+    private fun toggleAutopilotOnGl() {
         currState.assistPhase = AssistPhase.NONE
         currState.autoLandPhase = AutoLandPhase.NONE
         currState.autopilotEnabled = !currState.autopilotEnabled
@@ -1221,21 +1312,25 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun adjustTrim(delta: Float) {
-        if (currentTimeScale > 1) return
-        val next = (input.trimPitch + delta).coerceIn(-1.0f, 1.0f)
-        input.trimPitch = next
-        currState.trimPitch = next
-        if (currState.autopilotEnabled && currState.autopilotAltHold) {
-            currState.autopilotAltHold = false
+        enqueueGlAction {
+            if (currentTimeScale > 1) return@enqueueGlAction
+            val next = (input.trimPitch + delta).coerceIn(-1.0f, 1.0f)
+            input.trimPitch = next
+            currState.trimPitch = next
+            if (currState.autopilotEnabled && currState.autopilotAltHold) {
+                currState.autopilotAltHold = false
+            }
+            pushTelemetrySnapshot()
         }
-        pushTelemetrySnapshot()
     }
 
     fun resetTrim() {
-        if (currentTimeScale > 1) return
-        input.trimPitch = 0f
-        currState.trimPitch = 0f
-        pushTelemetrySnapshot()
+        enqueueGlAction {
+            if (currentTimeScale > 1) return@enqueueGlAction
+            input.trimPitch = 0f
+            currState.trimPitch = 0f
+            pushTelemetrySnapshot()
+        }
     }
 
     fun requestAtcVector() {
@@ -1247,21 +1342,11 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         val hdg = ((Math.toDegrees(atan2(dx.toDouble(), -dz.toDouble())).toFloat() % 360f) + 360f) % 360f
         if (currState.onGround) {
             val af = WorldAirfields.nearestAirfield(currState.absPosX, currState.absPosZ)
-            atcController.announceTakeoffClearance(af.name, hdg.toInt())
+            atcController.announceTakeoffClearance(af.name, hdg.toInt(), weather.preset)
         } else {
             val refName = if (nearDistM < 4500f) nearWp.label else null
             atcController.announceHeadingVector(target.name, hdg.roundToInt(), distKm, refName)
         }
-    }
-
-    fun toggleChecklistItem(id: String) {
-        _checklist.update { list ->
-            list.map { if (it.id == id) it.copy(checked = !it.checked) else it }
-        }
-    }
-
-    fun resetChecklist() {
-        _checklist.value = TakeoffChecklistFactory.initial()
     }
 
     fun openReplay() {
@@ -1289,7 +1374,6 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     fun setShowSettings(show: Boolean) { _showSettings.value = show }
     fun setShowUpgrades(show: Boolean) { _showUpgrades.value = show }
     fun setShowMap(show: Boolean) { _showMap.value = show }
-    fun setShowChecklist(show: Boolean) { _showChecklist.value = show }
 
     fun setUseMetricUnits(metric: Boolean) {
         renderer.setUseMetricUnits(metric)

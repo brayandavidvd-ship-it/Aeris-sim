@@ -6,43 +6,43 @@ package com.example.input
  */
 class ControlInput {
     // Ejes primarios normalizados [-1..1]
-    var pitch = 0f
-    var roll = 0f
-    var yaw = 0f
-    var throttle = 0f // [0..1]
+    @Volatile var pitch = 0f
+    @Volatile var roll = 0f
+    @Volatile var yaw = 0f
+    @Volatile var throttle = 0f // [0..1]
 
     // Entradas separadas por fuente para fusión limpia
-    var touchPitch = 0f
-    var touchRoll = 0f
-    var touchYaw = 0f
+    @Volatile var touchPitch = 0f
+    @Volatile var touchRoll = 0f
+    @Volatile var touchYaw = 0f
 
-    var tiltPitch = 0f
-    var tiltRoll = 0f
-    var tiltEnabled = false
+    @Volatile var tiltPitch = 0f
+    @Volatile var tiltRoll = 0f
+    @Volatile var tiltEnabled = false
 
-    var gamepadPitch = 0f
-    var gamepadRoll = 0f
-    var gamepadYaw = 0f
-    var gamepadThrottleActive = false
-    var gamepadThrottle = 0f
+    @Volatile var gamepadPitch = 0f
+    @Volatile var gamepadRoll = 0f
+    @Volatile var gamepadYaw = 0f
+    @Volatile var gamepadThrottleActive = false
+    @Volatile var gamepadThrottle = 0f
 
-    var keyPitch = 0f
-    var keyRoll = 0f
-    var keyYaw = 0f
+    @Volatile var keyPitch = 0f
+    @Volatile var keyRoll = 0f
+    @Volatile var keyYaw = 0f
 
     // Controles discretos
-    var flapsStep = 0      // 0, 1, 2 (0%, 50%, 100%)
-    var gearTargetDown = true
-    var parkingBrake = true
-    var brakesHeld = false
-    var lightsOn = true
-    var trimPitch = 0f     // [-1.0..1.0]
-    var sensitivity = 1.0f // [0.4..1.8]
+    @Volatile var flapsStep = 0      // 0, 1, 2 (0%, 50%, 100%)
+    @Volatile var gearTargetDown = true
+    @Volatile var parkingBrake = true
+    @Volatile var brakesHeld = false
+    @Volatile var lightsOn = true
+    @Volatile var trimPitch = 0f     // [-1.0..1.0]
+    @Volatile var sensitivity = 1.0f // [0.4..1.8]
 
     // Banderas de eventos de un solo ciclo
-    var requestToggleAutopilot = false
-    var requestNextCamera = false
-    var requestPause = false
+    @Volatile var requestToggleAutopilot = false
+    @Volatile var requestNextCamera = false
+    @Volatile var requestPause = false
 
     fun mergeAxes() {
         val rawPitch = (touchPitch + keyPitch + gamepadPitch + if (tiltEnabled) tiltPitch else 0f)

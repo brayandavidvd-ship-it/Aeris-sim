@@ -48,7 +48,6 @@ import com.example.render.FlightGlSurfaceView
 import com.example.render.QualityLevel
 import com.example.ui.FlightViewModel
 import com.example.ui.MenuStep
-import com.example.ui.components.CockpitChecklistSheet
 import com.example.ui.components.FighterHudOverlay
 import com.example.ui.components.FlightControlsOverlay
 import com.example.ui.components.FullNavigationMapOverlay
@@ -92,7 +91,6 @@ class MainActivity : ComponentActivity() {
                 val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val modeState by viewModel.modeState.collectAsStateWithLifecycle()
-                val checklist by viewModel.checklist.collectAsStateWithLifecycle()
                 val inMenu by viewModel.inMenu.collectAsStateWithLifecycle()
                 val menuStep by viewModel.menuStep.collectAsStateWithLifecycle()
                 val timeScale by viewModel.timeScale.collectAsStateWithLifecycle()
@@ -104,7 +102,6 @@ class MainActivity : ComponentActivity() {
                 val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
                 val showUpgrades by viewModel.showUpgrades.collectAsStateWithLifecycle()
                 val showMap by viewModel.showMap.collectAsStateWithLifecycle()
-                val showChecklist by viewModel.showChecklist.collectAsStateWithLifecycle()
                 val replayActive by viewModel.replayActive.collectAsStateWithLifecycle()
                 val replayPlaying by viewModel.replayPlaying.collectAsStateWithLifecycle()
                 val replayProgress by viewModel.replayProgress.collectAsStateWithLifecycle()
@@ -154,7 +151,7 @@ class MainActivity : ComponentActivity() {
 
                 // Gestión limpia del botón atrás en overlays, zoom de cabina, sub-pasos del menú y vuelo
                 BackHandler(
-                    enabled = showPauseDialog || showSettings || showUpgrades || showMap || showChecklist ||
+                    enabled = showPauseDialog || showSettings || showUpgrades || showMap ||
                         showLandingPicker || replayActive || !inMenu || menuStep != MenuStep.HOME ||
                         (cameraMode == CameraMode.COCKPIT && cockpitFocus != CockpitFocusZone.PILOT)
                 ) {
@@ -164,7 +161,6 @@ class MainActivity : ComponentActivity() {
                         showUpgrades -> viewModel.setShowUpgrades(false)
                         showLandingPicker -> viewModel.setShowLandingPicker(false)
                         showMap -> viewModel.setShowMap(false)
-                        showChecklist -> viewModel.setShowChecklist(false)
                         replayActive -> viewModel.closeReplay()
                         cameraMode == CameraMode.COCKPIT && !inMenu && cockpitFocus != CockpitFocusZone.PILOT -> {
                             cockpitFocus = CockpitFocusZone.PILOT
@@ -417,17 +413,6 @@ class MainActivity : ComponentActivity() {
                             telemetry = telemetry,
                             onSelectAirfield = viewModel::startAutoLandingAt,
                             onClose = { viewModel.setShowLandingPicker(false) }
-                        )
-                    }
-
-                    // Checklist interactivo de despegue
-                    if (showChecklist) {
-                        CockpitChecklistSheet(
-                            items = checklist,
-                            onToggleItem = viewModel::toggleChecklistItem,
-                            onReset = viewModel::resetChecklist,
-                            onRequestAtc = viewModel::requestAtcVector,
-                            onClose = { viewModel.setShowChecklist(false) }
                         )
                     }
 

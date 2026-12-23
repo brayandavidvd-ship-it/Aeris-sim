@@ -632,7 +632,9 @@ class FlightRenderer(
 
         // 4. Aeródromos (pistas, taxiway, terminal c/jetways, base militar, PAPI, luces y landmarks)
         prepareLitShader(dayFactor, stormFactor, fogR, fogG, fogB, activeShadowMode)
-        drawAirfields(dayFactor, tier.postMode >= 1, tier)
+        if (!isHangarView) {
+            drawAirfields(dayFactor, tier.postMode >= 1, tier)
+        }
         drawLandmarks(dayFactor, tier)
 
         // Sombra proyectada simple bajo la aeronave en nivel Medio
@@ -1529,7 +1531,8 @@ class FlightRenderer(
     }
 
     private fun drawAircraft(state: FlightState, dayFactor: Float, tier: QualityLevel) {
-        if (cameraMode == CameraMode.COCKPIT && !isMenuBackground && (cinematicLanding == null || !cinematicLanding!!.active)) return
+        val cineActive = (cinematicTakeoff?.active == true) || (cinematicLanding?.active == true)
+        if (cameraMode == CameraMode.COCKPIT && !isMenuBackground && !cineActive) return
         val model = activeAircraftModel(tier) ?: return
         Matrix.setIdentityM(modelMat, 0)
         Matrix.translateM(modelMat, 0, state.position.x, state.position.y, state.position.z)
@@ -1553,7 +1556,7 @@ class FlightRenderer(
         GLES30.glUniform1f(litShader.uniform("uRoughness"), rough)
         GLES30.glUniform1f(litShader.uniform("uMaterialKind"), 1f)
         GLES30.glUniform3f(litShader.uniform("uEmissive"), 0f, 0f, 0f)
-        if (cameraMode != CameraMode.COCKPIT || isMenuBackground) {
+        if (cameraMode != CameraMode.COCKPIT || isMenuBackground || cineActive) {
             drawGpuMesh(model.fuselage)
             // Franjas de pintura (livery) Material You azul aviación
             if (model.livery != null) {

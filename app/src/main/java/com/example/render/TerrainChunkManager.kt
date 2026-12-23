@@ -129,19 +129,27 @@ class TerrainChunkManager {
     private val sharedTreeVbos = IntArray(3)
 
     fun initGl() {
+        // Al perder/recrear el contexto EGL los handles previos dejan de ser válidos;
+        // invalidar cachés sin llamar glDelete* sobre handles muertos y regenerar VBOs.
+        activeChunks.clear()
+        pendingKeys.clear()
+        readyQueue.clear()
+        pendingUploads.clear()
+        lastGridX = Int.MIN_VALUE
+        lastGridZ = Int.MIN_VALUE
+        lastRadius = -1
         for (i in 0 until 3) {
-            if (sharedTreeVbos[i] == 0) {
-                val id = IntArray(1)
-                GLES30.glGenBuffers(1, id, 0)
-                sharedTreeVbos[i] = id[0]
-                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, sharedTreeVbos[i])
-                GLES30.glBufferData(
-                    GLES30.GL_ARRAY_BUFFER,
-                    treeMeshes[i].vertexData.size * 4,
-                    treeMeshes[i].buffer,
-                    GLES30.GL_STATIC_DRAW
-                )
-            }
+            sharedTreeVbos[i] = 0
+            val id = IntArray(1)
+            GLES30.glGenBuffers(1, id, 0)
+            sharedTreeVbos[i] = id[0]
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, sharedTreeVbos[i])
+            GLES30.glBufferData(
+                GLES30.GL_ARRAY_BUFFER,
+                treeMeshes[i].vertexData.size * 4,
+                treeMeshes[i].buffer,
+                GLES30.GL_STATIC_DRAW
+            )
         }
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }

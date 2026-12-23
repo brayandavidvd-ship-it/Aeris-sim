@@ -135,8 +135,9 @@ class FlightPhysicsEngine(
 
         if (startAirborne) {
             val sx = (airfield.centerX - airfield.forwardX * 1900f).toDouble()
-            val sy = (airfield.elevationM + 260f).toDouble()
             val sz = (airfield.centerZ - airfield.forwardZ * 1900f).toDouble()
+            val surfaceH = WorldTerrainSampler.getSafeSurfaceHeight(sx.toFloat(), sz.toFloat())
+            val sy = max(airfield.elevationM + 260f, surfaceH + 180f).toDouble()
             state.setAbsolutePosition(sx, sy, sz)
             val initSpeed = spec.cruiseSpeedMs
             state.velocity.set(airfield.forwardX * initSpeed, 0f, airfield.forwardZ * initSpeed)
@@ -1002,14 +1003,17 @@ class FlightPhysicsEngine(
             val springAccel = (penetration * spec.gearSpringK - state.velocity.y * spec.gearDampingC) / massKg
             state.velocity.y = max(0f, state.velocity.y + max(0f, springAccel) * dt)
 
-            if (state.parkingBrake && !overWater) {
-                // Freno de estacionamiento fijo: jamás rueda ni avanza solo en pista
+            if (state.parkingBrake && !overWater && state.groundSpeedMs <= 2.0f) {
+                // Freno de estacionamiento fijo a baja velocidad: mantiene el avión inmóvil en pista
                 state.velocity.set(0f, 0f, 0f)
                 state.angularVelocity.set(0f, 0f, 0f)
                 state.airspeedMs = 0f
                 state.groundSpeedMs = 0f
                 state.brakes = 1f
             } else {
+                if (state.parkingBrake && !overWater) {
+                    state.brakes = 1f
+                }
                 val onRunway = WorldAirfields.findRunwayUnder(state.position.x, state.position.z) != null
                 val rollingFriction = (if (onRunway) 0.022f else 0.088f) +
                     (if (state.gearCollapsed) 0.32f else 0f)
